@@ -378,6 +378,13 @@ def add_isrc_to_local_playlist(playlist_id: str, isrc: str) -> Union[str, List[s
     params = (playlist_id, isrc)
     return qec(ins_sql, params)
 
+
+def get_playlist_isrcs(playlist_id: str) -> set[str]:
+    """Return the set of non-null ISRCs in music.playlist_isrcs for playlist_id."""
+    sql = """SELECT isrc FROM music.playlist_isrcs WHERE playlist_id = %s AND isrc IS NOT NULL"""
+    rows = sql_to_list(sql, params=(playlist_id,)) or []
+    return {r for r in rows if r}
+
 def record_recommendation_decision(playlist_id: str, isrc: str, was_promoted: bool) -> Union[str, List[str]]:
     """
     Record a recommendation decision.

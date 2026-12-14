@@ -1,36 +1,24 @@
 {
-  "feature_id": "feat-scrabble-shakeup-solver",
-  "title": "Scrabble Shakeup Solver",
+  "feature_id": "feat-auto-add-favorites",
+  "title": "Auto-add-favorites",
   "generated_at": "2026-12-14",
   "acceptance_criteria": [
     {
       "id": "AC-1",
-      "text": "Navigate to `/cheatyourwaytothetop` on mobile (`360x740` and `448x875`) -> dedicated solver page loads without PiFitness sidebar/nav, showing a single-tap screenshot upload control (covers B1, B7)",
-      "auto": "npx tsc --noEmit",
+      "text": "Like a track on Spotify Favorites, then run the `auto_shuffle_playlists` task -> the track is appended to the end of the `\"Car\"` playlist on Spotify and appears in the `\"Car\"` playlist's auto-shuffled child playlist (`Car (a)`) when Car is eligible for shuffle (covers B1)",
+      "auto": "python -m py_compile backend/pifitness/music/functions.py",
       "done": false
     },
     {
       "id": "AC-2",
-      "text": "Upload a Scrabble Shakeup screenshot -> parsed board layout, letter/blank tiles, multiplier squares, rack (plus any bonus tile), and detected round rule banner render quickly; if `key_tile` is missing/unidentified, prompt to select it before solving (covers B1, B2, B3, B6)",
-      "auto": "python -m py_compile backend/pifitness/scrabble/router.py",
+      "text": "After `auto_shuffle_playlists` runs with a track in Spotify Favorites -> the track appears on both Spotify's `\"Car\"` playlist and in the local playlist-details page (`GET /api/music/playlists/{car_id}/tracks` / `music.playlist_isrcs`) before being removed from Spotify Favorites (covers B2, B3)",
+      "auto": "python -m py_compile backend/pifitness/music/functions.py",
       "done": false
     },
     {
       "id": "AC-3",
-      "text": "View ranked plays list after upload -> valid CSW dictionary plays using rack tiles (including plays extending up to 8 spaces beyond visible played tiles, respecting key-letter and round rules) appear in descending point order with multi-word totals and placement preview (covers B4, B5, B6)",
-      "auto": "python -m py_compile backend/pifitness/scrabble/solver.py",
-      "done": false
-    },
-    {
-      "id": "AC-4",
-      "text": "Tap a flagged/misread rack tile, board cell, key tile, or rule and re-solve -> updated play list shows new words made possible by the corrected letters without re-uploading the screenshot (covers B2, B3, B6)",
-      "auto": "npx tsc --noEmit",
-      "done": false
-    },
-    {
-      "id": "AC-5",
-      "text": "Inspect `backend/pifitness/scrabble/vision/` and `C:\\Users\\rickb\\Downloads\\scrabble_vision\\scrabble_vision` -> `scrabble_vision` code is incorporated into the repo while the original Downloads folder remains intact and unmodified (covers B8)",
-      "auto": "python -m py_compile backend/pifitness/scrabble/vision/parse.py",
+      "text": "Simulate or observe a failure where the track is not confirmed in both Spotify's `\"Car\"` playlist and `music.playlist_isrcs` -> the track remains in Spotify Favorites and is not deleted (covers B3)",
+      "auto": "python -m py_compile backend/pifitness/music/functions.py",
       "done": false
     }
   ]
