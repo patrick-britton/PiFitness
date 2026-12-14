@@ -797,11 +797,16 @@ git checkout feature-test<br>
         dbDot.className = 'badge-dot danger';
       }
 
+      const listening = data.port_listening || {};
       const beDot = document.getElementById('dot-backend');
-      beDot.className = data.ports.backend ? 'badge-dot ok' : 'badge-dot';
+      beDot.className = data.ports.backend
+        ? 'badge-dot ok'
+        : (listening.backend ? 'badge-dot warn' : 'badge-dot');
 
       const feDot = document.getElementById('dot-frontend');
-      feDot.className = data.ports.frontend ? 'badge-dot ok' : 'badge-dot';
+      feDot.className = data.ports.frontend
+        ? 'badge-dot ok'
+        : (listening.frontend ? 'badge-dot warn' : 'badge-dot');
 
       activeFeaturesCache = data.active_features || { descriptions: [], designs_active: [] };
       renderActiveFeatures(activeFeaturesCache);

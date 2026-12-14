@@ -37,6 +37,7 @@ from pifitness.activities import router as activities
 from pifitness.auth import router as auth
 from pifitness.config import router as config
 from pifitness.tri_tip import router as tri_tip
+from pifitness.scrabble.router import router as scrabble
 
 # ---------------------------------------------------------------------------
 # Application Initialization
@@ -135,6 +136,7 @@ app.include_router(auth.router)
 app.include_router(tri_tip)
 app.include_router(volleyball)
 app.include_router(exercises)
+app.include_router(scrabble)
 
 # 010-001: food API raw-JSON diagnostic proxy (dev-only viewer backend)
 app.include_router(food_lookup.router)

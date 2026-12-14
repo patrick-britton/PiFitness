@@ -32,6 +32,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -51,7 +53,8 @@ DESIGNS_ACTIVE_DIR = REPO_ROOT / ".features" / "designs_active"
 ARCHIVE_DIR = REPO_ROOT / "zz_feature_archive"
 REFRESH_DEV_PS1 = REPO_ROOT / "tools" / "refresh_dev.ps1"
 BOOTSTRAP_PS1 = REPO_ROOT / "deploy" / "run-bootstrap.ps1"
-PYTHON = sys.executable
+VENV_PYTHON = REPO_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+PYTHON = str(VENV_PYTHON) if VENV_PYTHON.is_file() else sys.executable
 
 MAX_BODY_BYTES = 256 * 1024
 
@@ -79,19 +82,35 @@ def write_active_proc_stdin(text: str) -> bool:
         return False
 
 
+def _kill_pid_tree(pid: int) -> None:
+    """Terminate a process and all of its children."""
+    if pid <= 0 or pid == os.getpid():
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                timeout=5,
+                **_silent_subprocess_kwargs(),
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+
+
 def cleanup_background_procs() -> None:
     for proc in BACKGROUND_PROCS:
         if proc.poll() is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+            _kill_pid_tree(proc.pid)
+    BACKGROUND_PROCS.clear()
     with ACTIVE_PROC_LOCK:
         if ACTIVE_STREAMING_PROC and ACTIVE_STREAMING_PROC.poll() is None:
-            try:
-                ACTIVE_STREAMING_PROC.terminate()
-            except Exception:
-                pass
+            _kill_pid_tree(ACTIVE_STREAMING_PROC.pid)
 
 
 atexit.register(cleanup_background_procs)
@@ -101,10 +120,82 @@ def is_port_open(port: int, host: str = "127.0.0.1") -> bool:
     """Check if a port is currently accepting TCP connections."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.2)
+            s.settimeout(0.3)
             return s.connect_ex((host, port)) == 0
     except OSError:
         return False
+
+
+def is_http_healthy(url: str, timeout: float = 1.5) -> bool:
+    """Return True if an HTTP GET responds with status < 500 within timeout."""
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status < 500
+    except urllib.error.HTTPError as e:
+        return e.code < 500
+    except Exception:
+        return False
+
+
+def _find_listening_pids(ports: tuple[int, ...]) -> set[int]:
+    """Return PIDs currently listening on any of the given TCP ports."""
+    pids: set[int] = set()
+    if os.name != "nt":
+        return pids
+    try:
+        res = subprocess.run(
+            ["netstat", "-ano", "-p", "TCP"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            **_silent_subprocess_kwargs(),
+        )
+        port_tokens = {f":{p}" for p in ports}
+        for line in res.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[3].upper() == "LISTENING":
+                local_addr = parts[1]
+                if any(local_addr.endswith(tok) for tok in port_tokens):
+                    try:
+                        pid = int(parts[4])
+                        if pid > 0 and pid != os.getpid():
+                            pids.add(pid)
+                    except ValueError:
+                        pass
+    except Exception:
+        pass
+    return pids
+
+
+def stop_local_services(ports: tuple[int, ...], log) -> None:
+    """Safely shut down tracked background processes and any listeners on ports."""
+    had_tracked = any(p.poll() is None for p in BACKGROUND_PROCS)
+    if had_tracked:
+        for proc in list(BACKGROUND_PROCS):
+            if proc.poll() is None:
+                log(f"Stopping managed process PID {proc.pid}...")
+                _kill_pid_tree(proc.pid)
+        BACKGROUND_PROCS.clear()
+
+    listening_pids = _find_listening_pids(ports)
+    for pid in sorted(listening_pids):
+        log(f"Stopping process PID {pid} listening on local port...")
+        _kill_pid_tree(pid)
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if not any(is_port_open(p) for p in ports):
+            break
+        time.sleep(0.25)
+
+    lock_file = REPO_ROOT / "frontend" / "pifitness" / ".next" / "dev" / "lock"
+    if lock_file.exists():
+        try:
+            lock_file.unlink()
+            log("Cleared stale Next.js dev lock file.")
+        except OSError:
+            pass
 
 
 def _silent_subprocess_kwargs() -> dict:
@@ -284,13 +375,19 @@ class DevHubHandler(BaseHTTPRequestHandler):
 
         # 4. DevHub Status API
         if clean_path == "/api/status":
+            be_listening = is_port_open(8000)
+            fe_listening = is_port_open(3000)
             status_data = {
                 "branch": get_git_branch(),
                 "dev_db": get_docker_dev_db_status(),
                 "ports": {
-                    "backend": is_port_open(8000),
-                    "frontend": is_port_open(3000),
+                    "backend": is_http_healthy("http://127.0.0.1:8000/api/health") if be_listening else False,
+                    "frontend": is_http_healthy("http://127.0.0.1:3000/") if fe_listening else False,
                     "postgres": is_port_open(15432),
+                },
+                "port_listening": {
+                    "backend": be_listening,
+                    "frontend": fe_listening,
                 },
                 "active_features": get_active_features(),
             }
@@ -477,80 +574,86 @@ class DevHubHandler(BaseHTTPRequestHandler):
                 log("Launching Local Environment...", "heading")
                 py_path = str(PYTHON)
 
-                # Backend
-                if is_port_open(8000):
-                    log("FastAPI backend is already running on port 8000.", "ok")
-                else:
-                    log("Starting FastAPI Backend (uvicorn main:app --reload)...")
-                    backend_proc = subprocess.Popen(
-                        [py_path, "-m", "uvicorn", "main:app", "--reload"],
-                        cwd=str(REPO_ROOT / "backend"),
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        bufsize=1,
-                        **_silent_subprocess_kwargs(),
-                    )
-                    BACKGROUND_PROCS.append(backend_proc)
+                if is_port_open(8000) or is_port_open(3000) or any(p.poll() is None for p in BACKGROUND_PROCS):
+                    log("Existing local service(s) detected — safely shutting down before relaunch...")
+                    stop_local_services((8000, 3000), log)
 
-                    def stream_backend():
-                        if backend_proc.stdout:
-                            for line in iter(backend_proc.stdout.readline, ""):
+                stream_active = threading.Event()
+                stream_active.set()
+
+                def _drain_stream(proc: subprocess.Popen, prefix: str) -> None:
+                    if not proc.stdout:
+                        return
+                    try:
+                        for line in iter(proc.stdout.readline, ""):
+                            if stream_active.is_set():
                                 cl = line.rstrip("\r\n")
                                 if cl:
-                                    log(f"[backend] {cl}")
+                                    log(f"[{prefix}] {cl}")
+                    except Exception:
+                        pass
 
-                    threading.Thread(target=stream_backend, daemon=True).start()
-                    log(f"Backend process spawned (PID: {backend_proc.pid}).", "ok")
+                # Backend
+                log("Starting FastAPI Backend (uvicorn main:app --reload)...")
+                backend_proc = subprocess.Popen(
+                    [py_path, "-m", "uvicorn", "main:app", "--reload"],
+                    cwd=str(REPO_ROOT / "backend"),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    **_silent_subprocess_kwargs(),
+                )
+                BACKGROUND_PROCS.append(backend_proc)
+                threading.Thread(target=_drain_stream, args=(backend_proc, "backend"), daemon=True).start()
+                log(f"Backend process spawned (PID: {backend_proc.pid}).", "ok")
 
                 # Frontend
-                if is_port_open(3000):
-                    log("Next.js frontend is already running on port 3000.", "ok")
+                log("Starting Next.js Frontend (npm run dev)...")
+                frontend_cmd = ["cmd.exe", "/c", "npm run dev"] if os.name == "nt" else ["npm", "run", "dev"]
+                frontend_proc = subprocess.Popen(
+                    frontend_cmd,
+                    cwd=str(REPO_ROOT / "frontend" / "pifitness"),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    **_silent_subprocess_kwargs(),
+                )
+                BACKGROUND_PROCS.append(frontend_proc)
+                threading.Thread(target=_drain_stream, args=(frontend_proc, "frontend"), daemon=True).start()
+                log(f"Frontend process spawned (PID: {frontend_proc.pid}).", "ok")
+
+                log("Waiting for local HTTP health checks...")
+                be_ok = False
+                fe_ok = False
+                try:
+                    for _ in range(20):
+                        if not be_ok:
+                            be_ok = is_http_healthy("http://127.0.0.1:8000/api/health", timeout=1.0)
+                        if not fe_ok:
+                            fe_ok = is_http_healthy("http://127.0.0.1:3000/", timeout=1.0)
+                        if be_ok and fe_ok:
+                            break
+                        time.sleep(0.5)
+                finally:
+                    stream_active.clear()
+
+                if be_ok:
+                    log("Backend is healthy at http://127.0.0.1:8000/api/health", "ok")
                 else:
-                    log("Starting Next.js Frontend (npm run dev)...")
-                    frontend_cmd = ["cmd.exe", "/c", "npm run dev"] if os.name == "nt" else ["npm", "run", "dev"]
-                    frontend_proc = subprocess.Popen(
-                        frontend_cmd,
-                        cwd=str(REPO_ROOT / "frontend" / "pifitness"),
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        bufsize=1,
-                        **_silent_subprocess_kwargs(),
-                    )
-                    BACKGROUND_PROCS.append(frontend_proc)
+                    log("Backend did not respond to health check yet on port 8000.", "warn")
 
-                    def stream_frontend():
-                        if frontend_proc.stdout:
-                            for line in iter(frontend_proc.stdout.readline, ""):
-                                cl = line.rstrip("\r\n")
-                                if cl:
-                                    log(f"[frontend] {cl}")
-
-                    threading.Thread(target=stream_frontend, daemon=True).start()
-                    log(f"Frontend process spawned (PID: {frontend_proc.pid}).", "ok")
-
-                log("Checking local services...")
-                for _ in range(6):
-                    if is_port_open(8000) and is_port_open(3000):
-                        break
-                    time.sleep(0.5)
-
-                if is_port_open(8000):
-                    log("Backend is listening on http://127.0.0.1:8000", "ok")
+                if fe_ok:
+                    log("Frontend is healthy at http://localhost:3000", "ok")
                 else:
-                    log("Backend is still initializing on port 8000...", "info")
+                    log("Frontend did not respond to health check yet on port 3000.", "warn")
 
-                if is_port_open(3000):
-                    log("Frontend is listening on http://localhost:3000", "ok")
-                else:
-                    log("Frontend is still initializing on port 3000...", "info")
-
-                finish(True, "Local Environment Launched (Click 'App (:3000)' tab to view)")
+                finish(be_ok and fe_ok, "Local Environment Launched (Click 'App (:3000)' tab to view)")
                 return
 
             # 5. Migrate to Test

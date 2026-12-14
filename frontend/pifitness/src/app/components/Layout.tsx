@@ -25,7 +25,7 @@ export default function Layout({ children }: LayoutProps) {
   const pathname = usePathname();
   // Kiosk routes (006-002): the unlisted /beachchanger viewer renders without
   // the app chrome — no sidebar or nav. Every other route is unchanged.
-  const isKiosk = pathname === '/beachchanger';
+  const isKiosk = pathname === '/beachchanger' || pathname === '/cheatyourwaytothetop';
 
   // Sync navigation state from URL path on route changes
   useEffect(() => {

@@ -125,6 +125,10 @@ import {
   IsrcDupeDecisionRequest,
   IsrcDupeDecisionResponse,
 } from './types/music';
+import {
+  ScrabbleResolveRequest,
+  ScrabbleSolveResponse,
+} from './types/scrabble';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
@@ -573,6 +577,46 @@ export const API = {
       fetchAPI<VolleyballGame>(`/api/sports/volleyball/${id}/end`, { method: "POST" }),
     abandonGame: (id: number) =>
       fetchAPI<{ success: boolean }>(`/api/sports/volleyball/${id}`, { method: "DELETE" }),
+  },
+
+  /**
+   * Scrabble Shakeup Solver API endpoints (/cheatyourwaytothetop)
+   */
+  scrabble: {
+    solveImage: async (file: File, maxResults = 50): Promise<ScrabbleSolveResponse> => {
+      const formData = new FormData();
+      formData.append("file", file);
+      const url = `${API_BASE}/api/scrabble/solve?max_results=${encodeURIComponent(String(maxResults))}`;
+      const response = await fetch(url, {
+        method: "POST",
+        body: formData,
+      });
+      if (!response.ok) {
+        let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+        const rawText = await response.text().catch(() => "");
+        if (rawText) {
+          try {
+            const errorData = JSON.parse(rawText);
+            if (errorData.detail) {
+              errorMessage = typeof errorData.detail === "string"
+                ? errorData.detail
+                : JSON.stringify(errorData.detail);
+            } else {
+              errorMessage = `${errorMessage} — ${rawText}`;
+            }
+          } catch {
+            errorMessage = `${errorMessage} — ${rawText}`;
+          }
+        }
+        throw new Error(errorMessage);
+      }
+      return response.json() as Promise<ScrabbleSolveResponse>;
+    },
+    resolve: (payload: ScrabbleResolveRequest) =>
+      fetchAPI<ScrabbleSolveResponse>("/api/scrabble/resolve", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
   },
 
   /**

@@ -1,30 +1,36 @@
 {
-  "feature_id": "fix-ensure-all-activities-process",
-  "title": "Ensure All Activities Process",
-  "generated_at": "2026-11-26",
+  "feature_id": "feat-scrabble-shakeup-solver",
+  "title": "Scrabble Shakeup Solver",
+  "generated_at": "2026-12-14",
   "acceptance_criteria": [
     {
       "id": "AC-1",
-      "text": "Open Recent Activity Report and inspect activity 25165738610 -> activity 25165738610 was missing from report and unlinked to 'Beeler Summit 4.9' (covers B1)",
-      "auto": "none (Bug reproduction step for human UAT)",
+      "text": "Navigate to `/cheatyourwaytothetop` on mobile (`360x740` and `448x875`) -> dedicated solver page loads without PiFitness sidebar/nav, showing a single-tap screenshot upload control (covers B1, B7)",
+      "auto": "npx tsc --noEmit",
       "done": false
     },
     {
       "id": "AC-2",
-      "text": "Navigate to any activity on the Recent Activity Report page and click the postprocess button -> button initiates background postprocessing with confirmation feedback (covers B3)",
-      "auto": "node frontend/pifitness/node_modules/typescript/bin/tsc -p frontend/pifitness/tsconfig.json --noEmit",
+      "text": "Upload a Scrabble Shakeup screenshot -> parsed board layout, letter/blank tiles, multiplier squares, rack (plus any bonus tile), and detected round rule banner render quickly; if `key_tile` is missing/unidentified, prompt to select it before solving (covers B1, B2, B3, B6)",
+      "auto": "python -m py_compile backend/pifitness/scrabble/router.py",
       "done": false
     },
     {
       "id": "AC-3",
-      "text": "Run postprocessing for activity 25165738610 -> activity 25165738610 has course matching completed to 'Beeler Summit 4.9' and appears in Recent Activity Report (covers B1)",
-      "auto": "python -m py_compile backend/pifitness/activities/router.py backend/pifitness/activities/smoothing.py backend/pifitness/worker/json_extractors.py",
+      "text": "View ranked plays list after upload -> valid CSW dictionary plays using rack tiles (including plays extending up to 8 spaces beyond visible played tiles, respecting key-letter and round rules) appear in descending point order with multi-word totals and placement preview (covers B4, B5, B6)",
+      "auto": "python -m py_compile backend/pifitness/scrabble/solver.py",
       "done": false
     },
     {
       "id": "AC-4",
-      "text": "Verify background sync views for a newly recorded run when older runs exist -> older runs and walks/hikes > 1000m are eligible for auto-download and auto-postprocessing while the newest run is withheld (covers B1, B2)",
-      "auto": "python -m py_compile backend/pifitness/activities/router.py backend/pifitness/activities/smoothing.py backend/pifitness/worker/json_extractors.py",
+      "text": "Tap a flagged/misread rack tile, board cell, key tile, or rule and re-solve -> updated play list shows new words made possible by the corrected letters without re-uploading the screenshot (covers B2, B3, B6)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-5",
+      "text": "Inspect `backend/pifitness/scrabble/vision/` and `C:\\Users\\rickb\\Downloads\\scrabble_vision\\scrabble_vision` -> `scrabble_vision` code is incorporated into the repo while the original Downloads folder remains intact and unmodified (covers B8)",
+      "auto": "python -m py_compile backend/pifitness/scrabble/vision/parse.py",
       "done": false
     }
   ]
