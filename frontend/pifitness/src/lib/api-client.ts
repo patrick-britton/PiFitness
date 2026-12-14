@@ -593,15 +593,20 @@ export const API = {
       });
       if (!response.ok) {
         let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-        try {
-          const errorData = await response.json();
-          if (errorData.detail) {
-            errorMessage = typeof errorData.detail === "string"
-              ? errorData.detail
-              : JSON.stringify(errorData.detail);
+        const rawText = await response.text().catch(() => "");
+        if (rawText) {
+          try {
+            const errorData = JSON.parse(rawText);
+            if (errorData.detail) {
+              errorMessage = typeof errorData.detail === "string"
+                ? errorData.detail
+                : JSON.stringify(errorData.detail);
+            } else {
+              errorMessage = `${errorMessage} — ${rawText}`;
+            }
+          } catch {
+            errorMessage = `${errorMessage} — ${rawText}`;
           }
-        } catch {
-          // Ignore non-JSON error body
         }
         throw new Error(errorMessage);
       }

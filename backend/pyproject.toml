@@ -45,3 +45,7 @@ deployment = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["pifitness*", "backend_functions*"]
+
+[tool.setuptools.package-data]
+"pifitness.scrabble" = ["csw_words.txt.gz"]
+"pifitness.scrabble.vision" = ["templates.npz"]
