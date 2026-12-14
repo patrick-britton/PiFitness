@@ -1,0 +1,1 @@
+"""Scrabble Shakeup Solver package."""
