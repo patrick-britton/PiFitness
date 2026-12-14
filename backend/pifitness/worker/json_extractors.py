@@ -97,19 +97,40 @@ def extract_json_playlist_details(client=None, td=None, list_id=None):
 
     # Initialize Results
     all_items = []
+    skipped_404 = 0
 
-        # Iterate through list of playlists
+    # Iterate through list of playlists
     for l in playlists:
         if l != playlists[0]:
-            time.sleep(2)  # Sleep for 10 seconds between playlists
+            time.sleep(2)  # Sleep between playlists
 
-        results = client.playlist_items(playlist_id=l, additional_types=['track'])
+        try:
+            results = client.playlist_items(playlist_id=l, additional_types=['track'])
 
-        # Get the next page of results
-        while results:
-            all_items.append(results)
-            results = client.next(results)
-            time.sleep(1)
+            # Get the next page of results
+            while results:
+                all_items.append(results)
+                results = client.next(results)
+                time.sleep(1)
+        except Exception as e:
+            if getattr(e, 'http_status', None) == 404:
+                skipped_404 += 1
+                log_app_event(
+                    cat='Playlist Sync',
+                    desc=f'Playlist {l} not found (404) — deactivating and skipping',
+                    err=str(e),
+                    task_id=(td or {}).get('task_id'),
+                    data_event='Extract',
+                )
+                qec(
+                    "UPDATE music.playlist_config SET is_active = FALSE WHERE playlist_id = %s",
+                    (l,),
+                )
+                continue
+            raise
+
+    if not all_items and skipped_404 > 0:
+        raise NoWorkToSync("All queued playlists returned 404 (not found)")
 
     # normalize paging hrefs before the staging load.
     # Spotify's playlist_items paging href uses "/items?offset=.." for page 2+,
@@ -400,19 +421,26 @@ def extract_json_activity_details(client=None, td=None, aid=None):
 def extract_json_isrc_search(client=None, td=None, aid=None):
     # Takes 50 isrcs at a time and pulls any and all track information
     batch_size = 50
-    isrc_list = sql_to_list(f"SELECT track_isrc FROM music.vw_track_id_finder LIMIT {batch_size}")
+    isrc_list = sql_to_list(
+        "SELECT track_isrc FROM music.vw_track_id_finder "
+        "WHERE track_isrc IS NOT NULL LIMIT %s",
+        (batch_size,),
+    )
+    if not isrc_list:
+        raise NoWorkToSync("No ISRCs queued for refresh")
+
     results = []
-    getnum = 0
-    for isrc in isrc_list:
-        if isrc == isrc_list[0]:
+    had_api_error = False
+    for idx, isrc in enumerate(isrc_list):
+        if idx > 0:
             time.sleep(1)
         print(f'Searching for isrc: {isrc}')
-        getnum += 1
         seen_hashes = set()
         offset = 0
         limit = 50
         market_val = None
         isrc_results = []  # Track results for this specific ISRC
+        search_succeeded = False
 
         while True:
             try:
@@ -423,6 +451,7 @@ def extract_json_isrc_search(client=None, td=None, aid=None):
                     print(f'No response, breaking {isrc}')
                     break
 
+                search_succeeded = True
                 tracks_data = response.get('tracks', {})
                 tracks = tracks_data.get('items', [])
                 num_returned = len(tracks)
@@ -456,13 +485,22 @@ def extract_json_isrc_search(client=None, td=None, aid=None):
                     break
 
             except Exception as e:
+                had_api_error = True
                 print(f'Error searching ISRC: {isrc} err={e}')
                 break
 
-        # Handle fallback scenarios
         if isrc_results:
             results.extend(isrc_results)
-            qec(f"""UPDATE music.all_tracks set id_synced_at_utc = CURRENT_TIMESTAMP where track_isrc = '{isrc}'""")
+        # Mark synced on any clean Spotify response (including 0-match) so
+        # un-findable ISRCs rotate out of the head of vw_track_id_finder.
+        if isrc_results or search_succeeded:
+            qec(
+                "UPDATE music.all_tracks SET id_synced_at_utc = CURRENT_TIMESTAMP WHERE track_isrc = %s",
+                (isrc,),
+            )
+
+    if not results and not had_api_error:
+        raise NoWorkToSync("ISRC search completed with 0 matching tracks")
 
     return results
 

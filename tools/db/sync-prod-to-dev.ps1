@@ -94,7 +94,22 @@ $LocalDump     = Join-Path $RestoreDir 'prod-latest.dump'
 $LogFile       = Join-Path $PSScriptRoot 'sync-prod-to-dev.log'
 
 # ---- Logging ----
-Start-Transcript -Path $LogFile -Force | Out-Null
+$script:TranscriptStarted = $false
+try {
+    Start-Transcript -Path $LogFile -Force | Out-Null
+    $script:TranscriptStarted = $true
+} catch {
+    Write-Host "WARNING: Could not start transcript at '$LogFile' (file may be locked by another running sync/PowerShell process): $($_.Exception.Message)" -ForegroundColor Yellow
+    $fallbackLog = Join-Path $PSScriptRoot ("sync-prod-to-dev.{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    try {
+        Start-Transcript -Path $fallbackLog -Force | Out-Null
+        $LogFile = $fallbackLog
+        $script:TranscriptStarted = $true
+        Write-Host "WARNING: Continuing with fallback log file: $LogFile" -ForegroundColor Yellow
+    } catch {
+        Write-Host "WARNING: Continuing without file transcript ($($_.Exception.Message)). Close any hung sync-prod-to-dev process if lock persists." -ForegroundColor Yellow
+    }
+}
 
 function Write-Step($m)  { Write-Host ''; Write-Host "==> $m" -ForegroundColor Cyan }
 function Write-Info($m)  { Write-Host "    $m" }
@@ -312,5 +327,7 @@ Write-Host "Connection: postgresql://${LocalUser}:${LocalPassword}@localhost:${L
     Write-Host "Log: $LogFile" -ForegroundColor Red
     exit 1
 } finally {
-    Stop-Transcript | Out-Null
+    if ($script:TranscriptStarted) {
+        try { Stop-Transcript | Out-Null } catch {}
+    }
 }
