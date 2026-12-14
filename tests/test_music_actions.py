@@ -306,6 +306,46 @@ def test_album_image_retrieval_no_client():
         assert result is None
 
 
+@pytest.mark.regression
+def test_album_art_path_uses_local_storage_path(monkeypatch):
+    """album_art_path() resolves to <LOCAL_STORAGE_PATH>/album_art when configured."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        monkeypatch.setenv("LOCAL_STORAGE_PATH", str(tmp_path))
+        art_dir = album_art_path()
+        assert art_dir == tmp_path / "album_art"
+        assert art_dir.is_dir()
+
+
+@pytest.mark.regression
+def test_album_art_path_falls_back_when_unset(monkeypatch):
+    """album_art_path() falls back to backend/local_storage/album_art when unset."""
+    monkeypatch.delenv("LOCAL_STORAGE_PATH", raising=False)
+    art_dir = album_art_path()
+    assert art_dir.name == "album_art"
+    assert art_dir.parent.name == "local_storage"
+
+
+@pytest.mark.regression
+def test_album_image_retrieval_saves_to_local_storage_path(monkeypatch):
+    """album_image_retrieval downloads and caches the JPEG under LOCAL_STORAGE_PATH/album_art."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        monkeypatch.setenv("LOCAL_STORAGE_PATH", str(tmp_path))
+        mock_sp = MagicMock()
+        mock_sp.album.return_value = {"images": [{"url": "https://example.com/cover.jpg"}]}
+        mock_resp = MagicMock()
+        mock_resp.content = b"jpeg-bytes"
+
+        with patch('pifitness.music.functions.get_spotify_client', return_value={"client": mock_sp}), \
+             patch('requests.get', return_value=mock_resp):
+            result = album_image_retrieval("abc123")
+
+        expected = tmp_path / "album_art" / "abc123.jpg"
+        assert result == str(expected)
+        assert expected.read_bytes() == b"jpeg-bytes"
+
+
 
 
 # ---------------------------------------------------------------------------
