@@ -245,7 +245,104 @@ def gen_playlist(client, name, description):
     return client, playlist_id
 
 
+CAR_PLAYLIST_ID = "1zhLhV1j8y08gIH387MA2p"
+
+
+def _fetch_playlist_track_ids_and_isrcs(sp, playlist_id: str) -> tuple[set[str], set[str]]:
+    """Fetch all track IDs and ISRCs currently in a Spotify playlist."""
+    track_ids: set[str] = set()
+    isrcs: set[str] = set()
+    page = sp.playlist_items(playlist_id=playlist_id, additional_types=["track"])
+    while page:
+        for item in page.get("items") or []:
+            track = item.get("track") or {}
+            tid = track.get("id")
+            if tid:
+                track_ids.add(tid)
+            isrc = (track.get("external_ids") or {}).get("isrc")
+            if isrc:
+                isrcs.add(isrc)
+        page = sp.next(page) if page.get("next") else None
+    return track_ids, isrcs
+
+
+def sync_favorites_to_car_playlist(client) -> dict:
+    """Append Spotify Favorites to Car, sync to DB, and remove confirmed tracks from Favorites."""
+    sp = client.get("client") if isinstance(client, dict) else None
+    if sp is None:
+        return {"added": 0, "skipped": 0, "removed": 0}
+
+    favorites: list[tuple[str, str | None]] = []
+    try:
+        page = sp.current_user_saved_tracks(limit=50)
+        while page:
+            for item in page.get("items") or []:
+                track = item.get("track") or {}
+                tid = track.get("id")
+                if not tid:
+                    continue
+                isrc = (track.get("external_ids") or {}).get("isrc")
+                favorites.append((tid, isrc))
+            page = sp.next(page) if page.get("next") else None
+    except Exception as e:
+        log_app_event(cat="Favorites Sync", desc="Failed fetching Spotify Favorites", err=e)
+        return {"added": 0, "skipped": 0, "removed": 0}
+
+    if not favorites:
+        return {"added": 0, "skipped": 0, "removed": 0}
+
+    try:
+        existing_ids, existing_isrcs = _fetch_playlist_track_ids_and_isrcs(sp, CAR_PLAYLIST_ID)
+        to_add: list[str] = []
+        seen_add: set[str] = set()
+        for tid, isrc in favorites:
+            if tid in existing_ids or (isrc and isrc in existing_isrcs) or tid in seen_add:
+                continue
+            seen_add.add(tid)
+            to_add.append(tid)
+
+        skipped = len(favorites) - len(to_add)
+        for i in range(0, len(to_add), 100):
+            sp.playlist_add_items(CAR_PLAYLIST_ID, to_add[i:i + 100])
+
+        client = playlist_to_db(client=client, list_id=CAR_PLAYLIST_ID)
+        sp = client.get("client") if isinstance(client, dict) else sp
+        if sp is None:
+            return {"added": len(to_add), "skipped": skipped, "removed": 0}
+
+        confirmed_sp_ids, _ = _fetch_playlist_track_ids_and_isrcs(sp, CAR_PLAYLIST_ID)
+        # Lazy import avoids circular dependency with queries.py importing elo_update.
+        from pifitness.music.queries import get_playlist_isrcs
+        confirmed_db_isrcs = get_playlist_isrcs(CAR_PLAYLIST_ID)
+
+        to_remove = [
+            tid for tid, isrc in favorites
+            if tid in confirmed_sp_ids and isrc and isrc in confirmed_db_isrcs
+        ]
+        for i in range(0, len(to_remove), 50):
+            sp.current_user_saved_tracks_delete(tracks=to_remove[i:i + 50])
+
+        log_app_event(
+            cat="Favorites Sync",
+            desc=f"car={CAR_PLAYLIST_ID}, added={len(to_add)}, skipped={skipped}, removed={len(to_remove)}",
+        )
+        return {"added": len(to_add), "skipped": skipped, "removed": len(to_remove)}
+    except Exception as e:
+        log_app_event(cat="Favorites Sync", desc=f"Favorites sync failed for {CAR_PLAYLIST_ID}", err=e)
+        return {"added": 0, "skipped": 0, "removed": 0}
+
+
 def auto_shuffle_playlists(list_id=None, limit_minutes=True):
+    client = get_spotify_client(None)
+    # only execute with a valid client
+    if client.get("client") is None:
+        log_app_event(cat='Playlist Shuffling', desc='Could not shuffle, bad client')
+        print('Client bad, cannot shuffle')
+        return
+
+    if list_id is None or list_id == CAR_PLAYLIST_ID:
+        sync_favorites_to_car_playlist(client)
+
     if list_id:
         playlists = [list_id]
     else:
@@ -257,13 +354,6 @@ def auto_shuffle_playlists(list_id=None, limit_minutes=True):
             return
 
         print(f"{len(playlists)} Playlists to shuffle")
-
-    client = get_spotify_client(None)
-    # only execute with a valid client
-    if client.get("client") is None:
-        log_app_event(cat='Playlist Shuffling', desc='Could not shuffle, bad client')
-        print('Client bad, cannot shuffle')
-        return
 
     # Playlist is a list of 'parent' playlists with autoshuffle enabled
     # The target_playlist_id returned is the child autoshuffle version of that playlist.

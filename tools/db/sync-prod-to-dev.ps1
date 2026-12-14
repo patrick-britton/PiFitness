@@ -200,9 +200,16 @@ if ($SkipPull) {
 } else {
     Write-Step 'Step 1: Pull latest backup from Pi'
 
+    $SshOpts = @(
+        '-o', 'BatchMode=yes',
+        '-o', 'ConnectTimeout=15',
+        '-o', 'ServerAliveInterval=15',
+        '-o', 'ServerAliveCountMax=3'
+    )
+
     if (-not $BackupFile) {
         Write-Info "Finding most recent backup in $RemoteBackupDir"
-        $raw = & ssh $SshHost "ls -t $RemoteBackupDir/*.dump 2>/dev/null | head -1"
+        $raw = & ssh @SshOpts -n $SshHost "ls -t $RemoteBackupDir/*.dump 2>/dev/null | head -1"
         if ($LASTEXITCODE -ne 0) { throw "ssh to $SshHost failed (exit $LASTEXITCODE)" }
         # [string] cast keeps .Trim() safe when ssh returns nothing ($null)
         $BackupFile = ([string]$raw).Trim()
@@ -213,13 +220,14 @@ if ($SkipPull) {
         Write-Info "Using specified backup: $BackupFile"
     }
 
-    $rawSize = & ssh $SshHost "stat -c %s '$BackupFile' 2>/dev/null"
+    $rawSize = & ssh @SshOpts -n $SshHost "stat -c %s '$BackupFile' 2>/dev/null"
+    if ($LASTEXITCODE -ne 0) { throw "ssh to $SshHost failed (exit $LASTEXITCODE)" }
     $remoteSize = ([string]$rawSize).Trim()
     if (-not $remoteSize) { throw "Backup '$BackupFile' not found on $SshHost" }
     Write-Info "Remote size: $remoteSize bytes"
 
     Write-Info 'Downloading (this may take several minutes)'
-    & scp "${SshHost}:${BackupFile}" $LocalDump
+    & scp @SshOpts "${SshHost}:${BackupFile}" $LocalDump
     if ($LASTEXITCODE -ne 0) { throw 'scp failed' }
 
     $localSize = (Get-Item -LiteralPath $LocalDump).Length
