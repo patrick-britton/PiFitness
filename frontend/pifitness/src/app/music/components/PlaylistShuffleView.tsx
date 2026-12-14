@@ -170,6 +170,10 @@ export default function PlaylistShuffleView() {
     mutationFn: (flags: ShuffleFlagsBody) => API.music.reconcileShuffleFlags(selectedPlaylistId!, flags),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['music', 'shuffle', 'data', selectedPlaylistId] });
+      queryClient.invalidateQueries({ queryKey: ['music', 'shuffle', 'playlists'] });
+    },
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: ['music', 'shuffle', 'data', selectedPlaylistId] });
     },
   });
   const sendMutation = useMutation({
@@ -333,14 +337,39 @@ export default function PlaylistShuffleView() {
 
   const handleFlagChange = (field: keyof ShuffleFlagsBody, value: boolean) => {
     if (!selectedPlaylistId) return;
+    const nextAuto =
+      field === 'autoShuffle'
+        ? value
+        : field === 'manualShuffle' && value
+          ? false
+          : (localConfig?.autoShuffle ?? false);
+    const nextManual =
+      field === 'manualShuffle'
+        ? value
+        : field === 'autoShuffle' && value
+          ? false
+          : (localConfig?.manualShuffle ?? false);
+    const nextMakeRecs = field === 'makeRecs' ? value : (localConfig?.makeRecs ?? false);
+    const nextSeedsOnly = field === 'seedsOnly' ? value : (localConfig?.seedsOnly ?? false);
+
     // Optimistically update the local config so the checkbox reflects instantly;
     // persist in the background and reconcile from the server on success.
-    setLocalConfig((prev) => (prev ? { ...prev, [field]: value } : prev));
+    setLocalConfig((prev) =>
+      prev
+        ? {
+            ...prev,
+            autoShuffle: nextAuto,
+            manualShuffle: nextManual,
+            makeRecs: nextMakeRecs,
+            seedsOnly: nextSeedsOnly,
+          }
+        : prev,
+    );
     const flags: ShuffleFlagsBody = {
-      autoShuffle: field === 'autoShuffle' ? value : (localConfig?.autoShuffle ?? false),
-      manualShuffle: field === 'manualShuffle' ? value : (localConfig?.manualShuffle ?? false),
-      makeRecs: field === 'makeRecs' ? value : (localConfig?.makeRecs ?? false),
-      seedsOnly: field === 'seedsOnly' ? value : (localConfig?.seedsOnly ?? false),
+      autoShuffle: nextAuto,
+      manualShuffle: nextManual,
+      makeRecs: nextMakeRecs,
+      seedsOnly: nextSeedsOnly,
     };
     flagsMutation.mutate(flags);
   };

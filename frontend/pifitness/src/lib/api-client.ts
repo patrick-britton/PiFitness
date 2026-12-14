@@ -464,7 +464,7 @@ export const API = {
         { method: "POST", body: JSON.stringify(body) }
       ),
     reconcileShuffleFlags: (playlistId: string, body: ShuffleFlagsBody) =>
-      fetchAPI<{ ok: boolean; message: string }>(
+      fetchAPI<{ ok: boolean; message: string; targetPlaylistId?: string | null }>(
         `/api/music/shuffle/flags?playlist_id=${encodeURIComponent(playlistId)}`,
         { method: "POST", body: JSON.stringify(body) }
       ),
