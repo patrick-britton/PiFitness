@@ -203,15 +203,15 @@ def ensure_playlist_relationships(client):
 
     for item in d:
         id = item.get("playlist_id")
-        name = item.get("playlist_name")
+        orig_name = item.get("playlist_name")
         auto = item.get("needs_auto")
         man = item.get("needs_manual")
         rec = item.get("needs_recs")
         if auto or man:
-            name = f"{name} (a)"
-            desc = f"Auto-shuffled copy of {name}."
+            child_name = f"{orig_name} (a)"
+            desc = f"Auto-shuffled copy of {orig_name}."
             playlist_type = 'auto' if auto else 'manual'
-            client, new_id = gen_playlist(client, name, desc)
+            client, new_id = gen_playlist(client, child_name, desc)
             ins_sql = """INSERT INTO music.playlist_relationships (
             parent_playlist_id,
             child_playlist_id,
@@ -219,10 +219,10 @@ def ensure_playlist_relationships(client):
             VALUES (%s, %s, %s);"""
             qec(ins_sql, p=(id, new_id, playlist_type))
         if rec:
-            name = f"{name} (r)"
-            desc = f"Auto-Recommendations for {name}."
+            rec_name = f"{orig_name} (r)"
+            desc = f"Auto-Recommendations for {orig_name}."
             playlist_type = 'recommendation'
-            client, new_id = gen_playlist(client, name, desc)
+            client, new_id = gen_playlist(client, rec_name, desc)
             ins_sql = """INSERT INTO music.playlist_relationships (
                         parent_playlist_id,
                         child_playlist_id,
@@ -231,6 +231,89 @@ def ensure_playlist_relationships(client):
             qec(ins_sql, p=(id, new_id, playlist_type))
 
     return client
+
+
+def reconcile_shuffle_flags(
+    playlist_id: str,
+    auto_shuffle: bool,
+    manual_shuffle: bool,
+    make_recs: bool,
+    seeds_only: bool,
+    client=None,
+):
+    """Persist boolean playlist flags and reconcile the shuffle child relationship.
+
+    Enforces mutual exclusivity between ``auto_shuffle`` and ``manual_shuffle``:
+    - If both are True, raises ``ValueError``.
+    - When enabling ``auto_shuffle`` or ``manual_shuffle``:
+      - If a shuffle child ('auto' or 'manual') already exists in
+        ``music.playlist_relationships``, updates its ``child_playlist_type``
+        if needed without creating a new Spotify playlist.
+      - If no shuffle child exists, creates ``"<playlist_name> (a)"`` on Spotify
+        via ``gen_playlist``, records it in ``music.playlist_config``, and
+        inserts the relationship row.
+    Returns the resolved shuffle child ``playlist_id`` if one exists, else None.
+    """
+    if auto_shuffle and manual_shuffle:
+        raise ValueError("autoShuffle and manualShuffle cannot both be enabled")
+
+    qec(
+        "UPDATE music.playlist_config SET "
+        "auto_shuffle = %s, manual_shuffle = %s, make_recs = %s, seeds_only = %s "
+        "WHERE playlist_id = %s",
+        (auto_shuffle, manual_shuffle, make_recs, seeds_only, playlist_id),
+    )
+
+    existing = sql_to_dict(
+        "SELECT child_playlist_id, child_playlist_type "
+        "FROM music.playlist_relationships "
+        "WHERE parent_playlist_id = %s "
+        "AND child_playlist_type IN ('auto', 'manual')",
+        (playlist_id,),
+    )
+
+    if not (auto_shuffle or manual_shuffle):
+        return existing[0]["child_playlist_id"] if existing else None
+
+    target_type = "auto" if auto_shuffle else "manual"
+
+    if existing:
+        child_id = existing[0]["child_playlist_id"]
+        if existing[0]["child_playlist_type"] != target_type:
+            qec(
+                "UPDATE music.playlist_relationships "
+                "SET child_playlist_type = %s "
+                "WHERE parent_playlist_id = %s AND child_playlist_id = %s",
+                (target_type, playlist_id, child_id),
+            )
+        return child_id
+
+    rows = sql_to_dict(
+        "SELECT playlist_name FROM music.playlist_config WHERE playlist_id = %s",
+        (playlist_id,),
+    )
+    if not rows:
+        raise ValueError(f"Playlist {playlist_id} not found in music.playlist_config")
+
+    parent_name = rows[0]["playlist_name"]
+    child_name = f"{parent_name} (a)"
+    desc = f"Auto-shuffled copy of {parent_name}."
+    client, new_id = gen_playlist(client, child_name, desc)
+
+    qec(
+        "INSERT INTO music.playlist_config "
+        "(playlist_id, playlist_name, playlist_description, track_count) "
+        "VALUES (%s, %s, %s, 0) "
+        "ON CONFLICT (playlist_id) DO NOTHING",
+        (new_id, child_name, desc),
+    )
+    qec(
+        "INSERT INTO music.playlist_relationships "
+        "(parent_playlist_id, child_playlist_id, child_playlist_type) "
+        "VALUES (%s, %s, %s)",
+        (playlist_id, new_id, target_type),
+    )
+    return new_id
 
 
 def gen_playlist(client, name, description):

@@ -23,6 +23,7 @@ from pifitness.music.functions import (
     album_image_retrieval,
     playlist_upload,
     playlist_to_db,
+    reconcile_shuffle_flags,
 )
 from pifitness.integrations.spotify.provider import sql_rate_limited
 from pifitness.music.service import get_spotify_client_for_music
@@ -1039,24 +1040,31 @@ async def shuffle_flags(
     """
     Reconcile boolean playlist flags to the source config immediately.
 
-    Writes auto_shuffle, manual_shuffle, make_recs, and seeds_only to
-    ``music.playlist_config`` on each checkbox change so the saved config stays
-    in sync. Returns ``{ok, message}``.
+    Enforces mutual exclusivity between ``autoShuffle`` and ``manualShuffle``,
+    updates ``music.playlist_config``, and ensures ``music.playlist_relationships``
+    has the matching ``auto`` or ``manual`` child (creating ``"<name> (a)"`` on
+    Spotify only when no shuffle child exists yet).
     """
-    try:
-        qec(
-            "UPDATE music.playlist_config SET "
-            "auto_shuffle = %s, manual_shuffle = %s, make_recs = %s, seeds_only = %s "
-            "WHERE playlist_id = %s",
-            (
-                body.autoShuffle,
-                body.manualShuffle,
-                body.makeRecs,
-                body.seedsOnly,
-                playlist_id,
-            ),
+    if body.autoShuffle and body.manualShuffle:
+        raise HTTPException(
+            status_code=400,
+            detail="autoShuffle and manualShuffle cannot both be enabled",
         )
-        return {"ok": True, "message": "Playlist flags updated"}
+    try:
+        target_playlist_id = reconcile_shuffle_flags(
+            playlist_id=playlist_id,
+            auto_shuffle=body.autoShuffle,
+            manual_shuffle=body.manualShuffle,
+            make_recs=body.makeRecs,
+            seeds_only=body.seedsOnly,
+        )
+        return {
+            "ok": True,
+            "message": "Playlist flags updated",
+            "targetPlaylistId": target_playlist_id,
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(
             status_code=500,
