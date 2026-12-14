@@ -49,7 +49,7 @@ class RuleSchema(BaseModel):
 class ScrabbleSolveRequest(BaseModel):
     """Input board, rack, key tile, and round rules for move generation."""
 
-    window: dict[str, int] = Field(default_factory=dict)
+    window: dict[str, Any] = Field(default_factory=dict)
     cells: list[BoardCellSchema] = Field(default_factory=list)
     rack: list[TileSchema] = Field(default_factory=list)
     extra_tile: TileSchema | None = None

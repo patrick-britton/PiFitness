@@ -53,6 +53,10 @@ function getPremiumLabel(premium: string | null | undefined): string {
   return premium;
 }
 
+function getPlayRowKey(play: ScrabblePlay, idx: number): string {
+  return `${getScrabblePlayKey(play)}:${play.rank}:${idx}`;
+}
+
 export default function ScrabbleSolver() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -73,7 +77,7 @@ export default function ScrabbleSolver() {
   const activeError = solveMutation.error?.message || resolveMutation.error?.message || null;
 
   const selectedPlay = useMemo(
-    () => plays.find((p) => getScrabblePlayKey(p) === selectedPlayKey) ?? null,
+    () => plays.find((p, idx) => getPlayRowKey(p, idx) === selectedPlayKey) ?? null,
     [plays, selectedPlayKey]
   );
 
@@ -132,7 +136,7 @@ export default function ScrabbleSolver() {
           setBoard(data.parsed_board);
           captureBaseline(data.plays);
           if (data.plays.length > 0) {
-            setSelectedPlayKey(getScrabblePlayKey(data.plays[0]));
+            setSelectedPlayKey(getPlayRowKey(data.plays[0], 0));
           }
           if (data.key_tile_required && data.key_tile_missing) {
             setPickKeyMode(true);
@@ -151,7 +155,7 @@ export default function ScrabbleSolver() {
         setResponse(data);
         setBoard(data.parsed_board);
         if (data.plays.length > 0) {
-          setSelectedPlayKey(getScrabblePlayKey(data.plays[0]));
+          setSelectedPlayKey(getPlayRowKey(data.plays[0], 0));
         } else {
           setSelectedPlayKey(null);
         }
@@ -680,16 +684,17 @@ export default function ScrabbleSolver() {
               </div>
             ) : (
               <div className="space-y-2">
-                {plays.map((play) => {
+                {plays.map((play, idx) => {
                   const key = getScrabblePlayKey(play);
-                  const isSelected = key === selectedPlayKey;
+                  const rowKey = getPlayRowKey(play, idx);
+                  const isSelected = rowKey === selectedPlayKey;
                   const isNew = newlyEnabledKeys.has(key);
 
                   return (
                     <button
-                      key={key}
+                      key={rowKey}
                       type="button"
-                      onClick={() => setSelectedPlayKey(isSelected ? null : key)}
+                      onClick={() => setSelectedPlayKey(isSelected ? null : rowKey)}
                       className={`w-full rounded-xl border p-3 text-left transition ${
                         isSelected
                           ? 'border-emerald-400 bg-emerald-950/40'

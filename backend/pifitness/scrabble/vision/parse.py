@@ -183,9 +183,6 @@ def parse_screenshot(image, recognizer: Recognizer | None = None, read_rules: bo
     extra = _read_tile(img, hsv, ui_info["extra_tile"], None, False, rec) if "extra_tile" in ui_info else None
     if len(rack) not in (0, 7):
         warnings.append(f"rack has {len(rack)} tiles (expected 7 unless the bag is empty)")
-    n_occ = sum(1 for c in out if c.state == "occluded" and c.reason == "covered by game UI")
-    if n_occ:
-        warnings.append(f"{n_occ} board cells are covered by game UI (banner/buttons/rack): board state there is unknown")
     if key is None:
         warnings.append("no rainbow key tile found on screen (it may be scrolled off or hidden)")
     rules = []
@@ -202,7 +199,6 @@ def parse_screenshot(image, recognizer: Recognizer | None = None, read_rules: bo
             kt = next(c.tile for c in out if (c.r, c.c) == key)
             if kt.letter and kt.letter != kl:
                 warnings.append(f"banner says key letter {kl} but the rainbow tile reads {kt.letter}")
-    warnings.append("window shows only part of the board; coordinates are relative to this screenshot")
     window = dict(pitch=round(float(grid.pitch_x), 2), origin=(round(float(grid.x0), 1), round(float(grid.y0), 1)),
                   rows=max(c.r for c in out) + 1, cols=max(c.c for c in out) + 1, size=(int(img.shape[1]), int(img.shape[0])))
     return ParseResult(window, out, rack, extra, key, rules, {k: tuple(int(v) for v in b) for k, b in ui_info.items()}, warnings)

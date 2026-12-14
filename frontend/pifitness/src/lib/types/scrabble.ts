@@ -36,7 +36,7 @@ export interface ScrabbleRule {
 }
 
 export interface ScrabbleResolveRequest {
-  window: Record<string, number>;
+  window: Record<string, unknown>;
   cells: ScrabbleBoardCell[];
   rack: ScrabbleTile[];
   extra_tile: ScrabbleTile | null;
