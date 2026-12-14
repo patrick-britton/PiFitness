@@ -622,3 +622,93 @@ def test_recent_plays_rejects_invalid_limit(limit):
     """
     response = client.get(f"/api/music/recent-plays?limit={limit}")
     assert response.status_code == 422
+
+
+@pytest.mark.regression
+def test_isrc_search_marks_zero_match_isrcs_synced_and_raises_no_work():
+    """When Spotify returns 0 tracks for queued ISRCs without error, id_synced_at_utc
+    is still updated so un-findable ISRCs do not wedge the queue, and NoWorkToSync
+    is raised instead of returning an empty list.
+    """
+    from pifitness.worker.json_extractors import NoWorkToSync, extract_json_isrc_search
+
+    fake_client = MagicMock()
+    fake_client.search.return_value = {"tracks": {"items": []}}
+
+    with patch("pifitness.worker.json_extractors.sql_to_list", return_value=["DEAD00000001", "DEAD00000002"]), \
+            patch("pifitness.worker.json_extractors.qec") as mock_qec, \
+            patch("pifitness.worker.json_extractors.time.sleep"):
+        with pytest.raises(NoWorkToSync):
+            extract_json_isrc_search(client=fake_client, td={"task_id": 20})
+
+    assert mock_qec.call_count == 2
+    synced_isrcs = [call.args[1][0] for call in mock_qec.call_args_list]
+    assert synced_isrcs == ["DEAD00000001", "DEAD00000002"]
+
+
+@pytest.mark.regression
+def test_isrc_search_does_not_mark_synced_on_api_error():
+    """When Spotify raises an API error for an ISRC, id_synced_at_utc is NOT updated
+    and empty results are returned (preserving failure propagation).
+    """
+    from pifitness.worker.json_extractors import extract_json_isrc_search
+
+    fake_client = MagicMock()
+    fake_client.search.side_effect = RuntimeError("502 Bad Gateway")
+
+    with patch("pifitness.worker.json_extractors.sql_to_list", return_value=["USAT21300895"]), \
+            patch("pifitness.worker.json_extractors.qec") as mock_qec, \
+            patch("pifitness.worker.json_extractors.time.sleep"):
+        result = extract_json_isrc_search(client=fake_client, td={"task_id": 20})
+
+    assert result == []
+    mock_qec.assert_not_called()
+
+
+@pytest.mark.regression
+def test_playlist_details_skips_404_playlist_and_continues():
+    """extract_json_playlist_details deactivates and skips a 404 playlist while
+    still syncing subsequent playlists in the batch.
+    """
+    from pifitness.worker.json_extractors import extract_json_playlist_details
+
+    class _404Error(Exception):
+        http_status = 404
+
+    good_page = {"href": PAGE0_HREF, "next": None, "items": [{"track": {"id": "t1"}}]}
+    fake_client = MagicMock()
+    fake_client.playlist_items.side_effect = [_404Error("Resource not found"), good_page]
+    fake_client.next.return_value = None
+
+    with patch("pifitness.worker.json_extractors.get_playlist_list", return_value=["DELETED_ID_123456789012", BARE_ID]), \
+            patch("pifitness.worker.json_extractors.qec") as mock_qec, \
+            patch("pifitness.worker.json_extractors.log_app_event") as mock_log, \
+            patch("pifitness.worker.json_extractors.time.sleep"):
+        result = extract_json_playlist_details(client=fake_client, td=DETAIL_TD)
+
+    assert len(result) == 1
+    assert "/tracks?" in result[0]["href"]
+    mock_qec.assert_called_once()
+    assert mock_qec.call_args.args[1] == ("DELETED_ID_123456789012",)
+    assert any("404" in str(c.kwargs.get("desc", "")) for c in mock_log.call_args_list)
+
+
+@pytest.mark.regression
+def test_playlist_details_reraises_non_404_error():
+    """Non-404 errors (e.g. 500/429) in extract_json_playlist_details still propagate."""
+    from pifitness.worker.json_extractors import extract_json_playlist_details
+
+    class _500Error(Exception):
+        http_status = 500
+
+    fake_client = MagicMock()
+    fake_client.playlist_items.side_effect = _500Error("Server error")
+
+    with patch("pifitness.worker.json_extractors.get_playlist_list", return_value=[BARE_ID]), \
+            patch("pifitness.worker.json_extractors.qec") as mock_qec, \
+            patch("pifitness.worker.json_extractors.log_app_event"), \
+            patch("pifitness.worker.json_extractors.time.sleep"):
+        with pytest.raises(_500Error):
+            extract_json_playlist_details(client=fake_client, td=DETAIL_TD)
+
+    mock_qec.assert_not_called()
