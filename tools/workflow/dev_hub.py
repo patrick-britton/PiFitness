@@ -26,6 +26,7 @@ import argparse
 import atexit
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -61,6 +62,121 @@ MAX_BODY_BYTES = 256 * 1024
 BACKGROUND_PROCS: list[subprocess.Popen] = []
 ACTIVE_STREAMING_PROC: subprocess.Popen | None = None
 ACTIVE_PROC_LOCK = threading.Lock()
+ACTION_LOCK = threading.Lock()
+ACTIVE_ACTION_STATE: dict = {
+    "running": False,
+    "action": None,
+    "started_at": None,
+    "gate_pending": False,
+    "gate_run_dir": None,
+    "cancelled": False,
+}
+
+
+def try_start_action(action: str) -> tuple[bool, str | None]:
+    """Atomically claim the server-side action lock if idle."""
+    with ACTION_LOCK:
+        if ACTIVE_ACTION_STATE["running"]:
+            return False, ACTIVE_ACTION_STATE["action"]
+        ACTIVE_ACTION_STATE.update({
+            "running": True,
+            "action": action,
+            "started_at": time.time(),
+            "gate_pending": False,
+            "gate_run_dir": None,
+            "cancelled": False,
+        })
+        return True, None
+
+
+def finish_action_state() -> None:
+    """Release the server-side action lock."""
+    with ACTION_LOCK:
+        ACTIVE_ACTION_STATE.update({
+            "running": False,
+            "action": None,
+            "started_at": None,
+            "gate_pending": False,
+            "gate_run_dir": None,
+            "cancelled": False,
+        })
+
+
+def get_action_status() -> dict:
+    """Return a snapshot of the server-side action state."""
+    with ACTION_LOCK:
+        return dict(ACTIVE_ACTION_STATE)
+
+
+def set_gate_state(pending: bool, run_dir: str | None = None) -> None:
+    """Record whether the active action is waiting on the GO / NO-GO gate."""
+    with ACTION_LOCK:
+        ACTIVE_ACTION_STATE["gate_pending"] = pending
+        if run_dir is not None:
+            ACTIVE_ACTION_STATE["gate_run_dir"] = run_dir
+
+
+def cancel_active_action() -> dict:
+    """Terminate any active streaming process and clear the action lock."""
+    killed_pid = None
+    with ACTION_LOCK:
+        was_running = ACTIVE_ACTION_STATE["running"]
+        action_name = ACTIVE_ACTION_STATE["action"]
+        ACTIVE_ACTION_STATE["cancelled"] = True
+        ACTIVE_ACTION_STATE["gate_pending"] = False
+    with ACTIVE_PROC_LOCK:
+        proc = ACTIVE_STREAMING_PROC
+        if proc and proc.poll() is None:
+            killed_pid = proc.pid
+            _kill_pid_tree(proc.pid)
+    finish_action_state()
+    return {
+        "ok": True,
+        "was_running": was_running,
+        "action": action_name,
+        "killed_pid": killed_pid,
+    }
+
+
+def deliver_gate_decision(answer: str) -> tuple[bool, str | None, str | None]:
+    """Deliver a GO / NO-GO decision via out-of-band SSH gate file, falling back to stdin."""
+    if answer not in ("GO", "NO-GO"):
+        return False, None, f"Invalid gate answer: {answer!r}"
+
+    status = get_action_status()
+    run_dir = status.get("gate_run_dir")
+    ssh_err = None
+
+    if run_dir:
+        remote_file = f"{run_dir.rstrip('/')}/manual_gate.decision"
+        remote_cmd = f"printf '%s\\n' {shlex.quote(answer)} > {shlex.quote(remote_file)}"
+        try:
+            res = subprocess.run(
+                [
+                    "ssh",
+                    "-o", "BatchMode=yes",
+                    "-o", "ConnectTimeout=5",
+                    "god@pfpi",
+                    remote_cmd,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                **_silent_subprocess_kwargs(),
+            )
+            if res.returncode == 0:
+                set_gate_state(False)
+                return True, "ssh_file", None
+            ssh_err = (res.stderr or res.stdout or f"ssh exit {res.returncode}").strip()
+        except Exception as e:
+            ssh_err = str(e)
+
+    if write_active_proc_stdin(f"{answer}\n"):
+        set_gate_state(False)
+        return True, "stdin", None
+
+    err = ssh_err or "No active process or gate run directory to receive decision."
+    return False, None, err
 
 
 def set_active_proc(proc: subprocess.Popen | None) -> None:
@@ -390,6 +506,7 @@ class DevHubHandler(BaseHTTPRequestHandler):
                     "frontend": fe_listening,
                 },
                 "active_features": get_active_features(),
+                "active_action": get_action_status(),
             }
             self._json(200, status_data)
             return
@@ -442,10 +559,37 @@ class DevHubHandler(BaseHTTPRequestHandler):
         # 3. DevHub Action Runner (/api/action)
         if clean_path == "/api/action":
             action = payload.get("action")
-            self._handle_action_stream(action, payload)
+            started, existing_action = try_start_action(str(action or ""))
+            if not started:
+                self._json(409, {
+                    "ok": False,
+                    "error": f"Action '{existing_action}' is already running. Cancel it before starting another.",
+                })
+                return
+            try:
+                self._handle_action_stream(action, payload)
+            finally:
+                finish_action_state()
             return
 
-        # 4. DevHub Stdin Input (/api/stdin)
+        # 3b. Cancel Active Action (/api/action/cancel)
+        if clean_path == "/api/action/cancel":
+            result = cancel_active_action()
+            self._json(200, result)
+            return
+
+        # 4. DevHub Gate Decision (/api/gate)
+        if clean_path == "/api/gate":
+            answer = str(payload.get("answer", "")).strip().upper()
+            ok, method, err = deliver_gate_decision(answer)
+            if ok:
+                self._json(200, {"ok": True, "answer": answer, "method": method})
+            else:
+                code = 400 if answer not in ("GO", "NO-GO") else 502
+                self._json(code, {"ok": False, "error": err})
+            return
+
+        # 4b. DevHub Stdin Input (/api/stdin)
         if clean_path == "/api/stdin":
             text = payload.get("input", "")
             if write_active_proc_stdin(text):
@@ -541,6 +685,12 @@ class DevHubHandler(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
 
         def log(msg: str, kind: str = "info") -> None:
+            if "DEVHUB_PROMPT:gonogo" in msg:
+                run_dir = None
+                marker = "DEVHUB_PROMPT:gonogo:"
+                if marker in msg:
+                    run_dir = msg.split(marker, 1)[1].strip() or None
+                set_gate_state(True, run_dir)
             self._send_sse_event({"type": "log", "line": msg, "kind": kind})
 
         def finish(success: bool, msg: str, extra: dict | None = None) -> None:

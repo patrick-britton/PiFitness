@@ -77,15 +77,18 @@ def parse_args(argv):
 # Timed TTY prompt
 # ---------------------------------------------------------------------------
 
-def ask_tty_with_timeout(tty, prompt_text, timeout, reminder_interval):
-    """Prompt on /dev/tty with a timeout.
+def ask_tty_with_timeout(tty, prompt_text, timeout, reminder_interval,
+                         gate_file=None):
+    """Prompt on /dev/tty with a timeout, optionally polling a gate decision file.
 
     Returns the upper-cased answer string, or None on timeout.
     Reprompts on invalid input; prints reminder lines at reminder_interval.
 
-    Input arrives via the SSH PTY (the same fd as /dev/tty on the Pi).
-    When running from DevHub, the user's GO/NO-GO button click sends the
-    answer via POST /api/stdin → proc.stdin → SSH → PTY → /dev/tty here.
+    Input arrives via either:
+      1. The SSH PTY (/dev/tty on the Pi), or
+      2. A ``manual_gate.decision`` file in ``run_dir`` written out-of-band
+         by DevHub (POST /api/gate → SSH) so idle SSH pipe stalls cannot
+         block the GO / NO-GO buttons.
     """
     deadline = time.monotonic() + timeout
     next_reminder = time.monotonic() + reminder_interval
@@ -97,6 +100,17 @@ def ask_tty_with_timeout(tty, prompt_text, timeout, reminder_interval):
 
     line_buf = ""
     while True:
+        if gate_file and os.path.isfile(gate_file):
+            try:
+                with open(gate_file, "r", encoding="utf-8") as gf:
+                    file_answer = gf.read().strip().upper()
+                if file_answer in VALID_ANSWERS:
+                    tty.write("%s\n" % file_answer)
+                    tty.flush()
+                    return file_answer
+            except OSError:
+                pass
+
         now = time.monotonic()
         remaining = deadline - now
 
@@ -105,8 +119,10 @@ def ask_tty_with_timeout(tty, prompt_text, timeout, reminder_interval):
             tty.flush()
             return None
 
-        # Wake at the earlier of: deadline or next reminder
+        # Wake at the earlier of: deadline, next reminder, or 1s gate-file poll
         wait = min(remaining, max(0.0, next_reminder - now))
+        if gate_file:
+            wait = min(wait, 1.0)
 
         ready, _, _ = select.select([fd], [], [], wait)
 
@@ -210,7 +226,8 @@ class ManualGate:
             # dev_hub.html intercepts it silently and shows the GO/NO-GO bar.
             # It must go via tty.write, NOT print/sys.stdout, because
             # autodeploy.sh redirects stdout to the log file.
-            tty.write("DEVHUB_PROMPT:gonogo\n")
+            gate_file = os.path.join(ctx.run_dir, "manual_gate.decision")
+            tty.write("DEVHUB_PROMPT:gonogo:%s\n" % ctx.run_dir)
             tty.flush()
 
             tty.write(preamble)
@@ -224,7 +241,8 @@ class ManualGate:
             evidence("prompt", "Enter GO or NO-GO (waits up to 30 minutes)")
 
             answer = ask_tty_with_timeout(
-                tty, prompt_text, TIMEOUT_SECONDS, REMINDER_INTERVAL)
+                tty, prompt_text, TIMEOUT_SECONDS, REMINDER_INTERVAL,
+                gate_file=gate_file)
 
             elapsed = time.monotonic() - started
 

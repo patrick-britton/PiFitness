@@ -692,7 +692,7 @@
             <span id="term-title">Console Output: Ready</span>
           </div>
           <div class="terminal-actions">
-            <button class="term-btn" onclick="forceUnlockAction()" title="Reset lock if an action gets stuck">Reset Lock</button>
+            <button class="term-btn" onclick="forceUnlockAction()" title="Cancel running action on server and reset lock">Cancel / Reset</button>
             <button class="term-btn" onclick="clearTerminal()">Clear</button>
             <button class="term-btn" onclick="copyTerminal()">Copy Logs</button>
           </div>
@@ -705,8 +705,8 @@
           <span style="color: #cbd5e1; font-family: var(--mono); font-size: 12px; flex: 1;">
             Manual Gate — test the deployment, then signal your decision:
           </span>
-          <button class="term-btn" style="background:#1a4d2e; border-color:#2ea043; color:#7ee787; padding:4px 14px; font-size:12px;" onclick="sendGate('GO')">🟢 GO</button>
-          <button class="term-btn" style="background:#4d1a1a; border-color:#a02020; color:#ff7b72; padding:4px 14px; font-size:12px;" onclick="sendGate('NO-GO')">🔴 NO-GO</button>
+          <button id="btn-gate-go" class="term-btn" style="background:#1a4d2e; border-color:#2ea043; color:#7ee787; padding:4px 14px; font-size:12px;" onclick="sendGate('GO')">🟢 GO</button>
+          <button id="btn-gate-nogo" class="term-btn" style="background:#4d1a1a; border-color:#a02020; color:#ff7b72; padding:4px 14px; font-size:12px;" onclick="sendGate('NO-GO')">🔴 NO-GO</button>
         </div>
       </div>
     </div>
@@ -768,13 +768,30 @@ git checkout feature-test<br>
   let currentAbortController = null;
   let activeFeaturesCache = { descriptions: [], designs_active: [] };
 
-  function forceUnlockAction() {
+  async function forceUnlockAction() {
+    let cancelMsg = 'Action state manually reset.';
+    try {
+      const res = await fetch('/api/action/cancel', {
+        method: 'POST',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.killed_pid) {
+          cancelMsg = `Cancelled active action '${data.action || 'unknown'}' (killed PID ${data.killed_pid}) and reset lock.`;
+        } else if (data.was_running) {
+          cancelMsg = `Cleared active action '${data.action || 'unknown'}' and reset lock.`;
+        }
+      }
+    } catch (e) {
+      cancelMsg = `Action state manually reset (server cancel error: ${e.message}).`;
+    }
     if (currentAbortController) {
       try { currentAbortController.abort(); } catch (_) {}
       currentAbortController = null;
     }
     finishAction();
-    appendLogLine(`[${new Date().toLocaleTimeString()}] Action state manually reset.`, 'warn');
+    appendLogLine(`[${new Date().toLocaleTimeString()}] ${cancelMsg}`, 'warn');
     fetchStatus();
   }
 
@@ -810,6 +827,15 @@ git checkout feature-test<br>
 
       activeFeaturesCache = data.active_features || { descriptions: [], designs_active: [] };
       renderActiveFeatures(activeFeaturesCache);
+
+      if (data.active_action) {
+        if (!data.active_action.running && isRunning && !currentAbortController) {
+          finishAction();
+        }
+        if (data.active_action.gate_pending) {
+          document.getElementById('gonogo-bar').style.display = 'flex';
+        }
+      }
     } catch (e) {
       setServerOnline(false);
     }
@@ -935,6 +961,16 @@ git checkout feature-test<br>
         signal: currentAbortController.signal
       });
 
+      if (!response.ok) {
+        let errText = `HTTP ${response.status}`;
+        try {
+          const errJson = await response.json();
+          if (errJson && errJson.error) errText = errJson.error;
+        } catch (_) {}
+        appendLogLine(`[DevHub] Cannot start action: ${errText}`, 'error');
+        return;
+      }
+
       if (!response.body) {
         appendLogLine("No response stream from server.", "error");
         return;
@@ -1045,21 +1081,39 @@ git checkout feature-test<br>
   }
 
   async function sendGate(answer) {
+    const goBtn = document.getElementById('btn-gate-go');
+    const nogoBtn = document.getElementById('btn-gate-nogo');
+    const origGo = goBtn.textContent;
+    const origNogo = nogoBtn.textContent;
+    goBtn.disabled = true;
+    nogoBtn.disabled = true;
+    if (answer === 'GO') {
+      goBtn.textContent = 'Sending GO...';
+    } else {
+      nogoBtn.textContent = 'Sending NO-GO...';
+    }
+
     try {
-      const resp = await fetch('/api/stdin', {
+      const resp = await fetch('/api/gate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: answer + '\n' })
+        body: JSON.stringify({ answer }),
+        signal: AbortSignal.timeout(10000),
       });
       const data = await resp.json();
-      if (data.ok) {
-        appendLogLine(`[DevHub] Sent gate answer: ${answer}`, 'ok');
+      if (resp.ok && data.ok) {
+        appendLogLine(`[DevHub] Sent gate answer: ${answer} (via ${data.method})`, 'ok');
         document.getElementById('gonogo-bar').style.display = 'none';
       } else {
-        appendLogLine(`[DevHub] Could not send input: ${data.error || 'no active process'}`, 'error');
+        appendLogLine(`[DevHub] Could not send gate answer: ${data.error || 'unknown error'}`, 'error');
       }
     } catch (e) {
       appendLogLine(`[DevHub] sendGate failed: ${e.message}`, 'error');
+    } finally {
+      goBtn.disabled = false;
+      nogoBtn.disabled = false;
+      goBtn.textContent = origGo;
+      nogoBtn.textContent = origNogo;
     }
   }
 
