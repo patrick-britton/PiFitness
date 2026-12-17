@@ -461,3 +461,47 @@ def listenbrainz_similar_artists(artist_mbid: str, limit: int = 25) -> list[dict
             }
         )
     return similar
+
+
+def listenbrainz_similar_tracks(recording_mbid: str, limit: int = 25) -> list[dict[str, Any]]:
+    """Fetch similar recordings for a MusicBrainz recording ID from ListenBrainz Labs."""
+    if not recording_mbid:
+        return []
+    algo = "session_based_days_7500_session_300_contribution_5_threshold_15_limit_50_skip_30"
+    url = (
+        f"{LISTENBRAINZ_LABS_URL}/similar-recordings/json"
+        f"?recording_mbids={quote(recording_mbid)}&algorithm={quote(algo)}"
+    )
+    status, payload = request_json("listenbrainz", "GET", url)
+    if status != 200 or not isinstance(payload, list):
+        return []
+    similar: list[dict[str, Any]] = []
+    for item in payload[:limit]:
+        if not isinstance(item, dict):
+            continue
+        sim_title = (item.get("recording_name") or item.get("name") or "").strip()
+        sim_artist = (item.get("artist_credit_name") or item.get("artist_name") or "").strip()
+        sim_mbid = item.get("recording_mbid") or item.get("mbid")
+        raw_score = item.get("score")
+        if not sim_title and not sim_mbid:
+            continue
+        if isinstance(raw_score, (int, float)):
+            sim_score: float | None = (
+                float(raw_score)
+                if raw_score <= 1.0
+                else round(min(1.0, float(raw_score) / 1000.0), 4)
+            )
+        else:
+            sim_score = None
+        similar.append(
+            {
+                "source": "listenbrainz",
+                "similar_title": sim_title or None,
+                "similar_artist": sim_artist or None,
+                "similar_track_id": None,
+                "similar_isrc": None,
+                "similar_mbid": sim_mbid,
+                "similarity_score": sim_score,
+            }
+        )
+    return similar
