@@ -949,6 +949,186 @@ Do not edit by hand. Regenerate with python tools/db/schema_map.py.
 - `spotify_auth_metadata_pkey`: CREATE UNIQUE INDEX spotify_auth_metadata_pkey ON api_services.spotify_auth_metadata USING btree (id)
 - `spotify_auth_metadata_refresh_token_hash_key`: CREATE UNIQUE INDEX spotify_auth_metadata_refresh_token_hash_key ON api_services.spotify_auth_metadata USING btree (refresh_token_hash)
 
+## Schema enrich
+
+### enrich.artist_stats_snapshot (TABLE)
+| column | type | nullable |
+|---|---|---|
+| id | bigint | NO |
+| artist_id | text | NO |
+| source | text | NO |
+| listener_count | bigint | YES |
+| fan_count | bigint | YES |
+| popularity_score | numeric | YES |
+| captured_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `artist_id` -> `music.all_artists.artist_id` (artist_stats_snapshot_artist_id_fkey)
+
+**Indexes:**
+- `artist_stats_snapshot_pkey`: CREATE UNIQUE INDEX artist_stats_snapshot_pkey ON enrich.artist_stats_snapshot USING btree (id)
+- `ix_artist_stats_snapshot_lookup`: CREATE INDEX ix_artist_stats_snapshot_lookup ON enrich.artist_stats_snapshot USING btree (artist_id, source, captured_at DESC)
+
+### enrich.artist_tags (TABLE)
+| column | type | nullable |
+|---|---|---|
+| artist_id | text | NO |
+| source | text | NO |
+| tag | text | NO |
+| weight | numeric | YES |
+| fetched_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `artist_id` -> `music.all_artists.artist_id` (artist_tags_artist_id_fkey)
+
+**Indexes:**
+- `artist_tags_pkey`: CREATE UNIQUE INDEX artist_tags_pkey ON enrich.artist_tags USING btree (artist_id, source, tag)
+- `ix_artist_tags_tag`: CREATE INDEX ix_artist_tags_tag ON enrich.artist_tags USING btree (tag)
+
+### enrich.artist_xref (TABLE)
+| column | type | nullable |
+|---|---|---|
+| artist_id | text | NO |
+| musicbrainz_artist_id | text | YES |
+| deezer_artist_id | bigint | YES |
+| theaudiodb_artist_id | text | YES |
+| discogs_artist_id | bigint | YES |
+| match_method | text | YES |
+| match_confidence | numeric | YES |
+| enriched_at | timestamp with time zone | YES |
+| last_popularity_at | timestamp with time zone | YES |
+| updated_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `artist_id` -> `music.all_artists.artist_id` (artist_xref_artist_id_fkey)
+
+**Indexes:**
+- `artist_xref_pkey`: CREATE UNIQUE INDEX artist_xref_pkey ON enrich.artist_xref USING btree (artist_id)
+- `ix_artist_xref_mbid`: CREATE INDEX ix_artist_xref_mbid ON enrich.artist_xref USING btree (musicbrainz_artist_id) WHERE (musicbrainz_artist_id IS NOT NULL)
+
+### enrich.enrichment_raw (TABLE)
+| column | type | nullable |
+|---|---|---|
+| id | bigint | NO |
+| source | text | NO |
+| entity_type | text | NO |
+| source_entity_id | text | NO |
+| spotify_track_id | text | YES |
+| spotify_artist_id | text | YES |
+| payload | jsonb | NO |
+| http_status | integer | YES |
+| fetched_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `spotify_artist_id` -> `music.all_artists.artist_id` (enrichment_raw_spotify_artist_id_fkey)
+- `spotify_track_id` -> `music.all_tracks.track_id` (enrichment_raw_spotify_track_id_fkey)
+
+**Indexes:**
+- `enrichment_raw_pkey`: CREATE UNIQUE INDEX enrichment_raw_pkey ON enrich.enrichment_raw USING btree (id)
+- `ix_enrichment_raw_artist`: CREATE INDEX ix_enrichment_raw_artist ON enrich.enrichment_raw USING btree (spotify_artist_id) WHERE (spotify_artist_id IS NOT NULL)
+- `ix_enrichment_raw_source_entity`: CREATE INDEX ix_enrichment_raw_source_entity ON enrich.enrichment_raw USING btree (source, entity_type, source_entity_id, fetched_at DESC)
+- `ix_enrichment_raw_track`: CREATE INDEX ix_enrichment_raw_track ON enrich.enrichment_raw USING btree (spotify_track_id) WHERE (spotify_track_id IS NOT NULL)
+
+### enrich.similar_artists (TABLE)
+| column | type | nullable |
+|---|---|---|
+| artist_id | text | NO |
+| source | text | NO |
+| similar_artist_name | text | NO |
+| similar_artist_id | text | YES |
+| similar_mbid | text | YES |
+| similarity_score | numeric | YES |
+| fetched_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `artist_id` -> `music.all_artists.artist_id` (similar_artists_artist_id_fkey)
+- `similar_artist_id` -> `music.all_artists.artist_id` (similar_artists_similar_artist_id_fkey)
+
+**Indexes:**
+- `similar_artists_pkey`: CREATE UNIQUE INDEX similar_artists_pkey ON enrich.similar_artists USING btree (artist_id, source, similar_artist_name)
+- `ix_similar_artists_target`: CREATE INDEX ix_similar_artists_target ON enrich.similar_artists USING btree (similar_artist_id) WHERE (similar_artist_id IS NOT NULL)
+
+### enrich.similar_tracks (TABLE)
+| column | type | nullable |
+|---|---|---|
+| track_id | text | NO |
+| source | text | NO |
+| similar_title | text | NO |
+| similar_artist | text | NO |
+| similar_track_id | text | YES |
+| similar_isrc | text | YES |
+| similar_mbid | text | YES |
+| similarity_score | numeric | YES |
+| fetched_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `similar_track_id` -> `music.all_tracks.track_id` (similar_tracks_similar_track_id_fkey)
+- `track_id` -> `music.all_tracks.track_id` (similar_tracks_track_id_fkey)
+
+**Indexes:**
+- `similar_tracks_pkey`: CREATE UNIQUE INDEX similar_tracks_pkey ON enrich.similar_tracks USING btree (track_id, source, similar_artist, similar_title)
+- `ix_similar_tracks_target`: CREATE INDEX ix_similar_tracks_target ON enrich.similar_tracks USING btree (similar_track_id) WHERE (similar_track_id IS NOT NULL)
+
+### enrich.track_stats_snapshot (TABLE)
+| column | type | nullable |
+|---|---|---|
+| id | bigint | NO |
+| track_id | text | NO |
+| source | text | NO |
+| listen_count | bigint | YES |
+| listener_count | bigint | YES |
+| popularity_rank | integer | YES |
+| popularity_score | numeric | YES |
+| captured_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `track_id` -> `music.all_tracks.track_id` (track_stats_snapshot_track_id_fkey)
+
+**Indexes:**
+- `track_stats_snapshot_pkey`: CREATE UNIQUE INDEX track_stats_snapshot_pkey ON enrich.track_stats_snapshot USING btree (id)
+- `ix_track_stats_snapshot_lookup`: CREATE INDEX ix_track_stats_snapshot_lookup ON enrich.track_stats_snapshot USING btree (track_id, source, captured_at DESC)
+
+### enrich.track_tags (TABLE)
+| column | type | nullable |
+|---|---|---|
+| track_id | text | NO |
+| source | text | NO |
+| tag | text | NO |
+| weight | numeric | YES |
+| fetched_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `track_id` -> `music.all_tracks.track_id` (track_tags_track_id_fkey)
+
+**Indexes:**
+- `track_tags_pkey`: CREATE UNIQUE INDEX track_tags_pkey ON enrich.track_tags USING btree (track_id, source, tag)
+- `ix_track_tags_tag`: CREATE INDEX ix_track_tags_tag ON enrich.track_tags USING btree (tag)
+
+### enrich.track_xref (TABLE)
+| column | type | nullable |
+|---|---|---|
+| track_id | text | NO |
+| track_isrc | text | YES |
+| musicbrainz_recording_id | text | YES |
+| musicbrainz_release_id | text | YES |
+| listenbrainz_recording_mbid | text | YES |
+| deezer_track_id | bigint | YES |
+| theaudiodb_track_id | text | YES |
+| discogs_release_id | bigint | YES |
+| match_method | text | YES |
+| match_confidence | numeric | YES |
+| enriched_at | timestamp with time zone | YES |
+| last_popularity_at | timestamp with time zone | YES |
+| updated_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `track_id` -> `music.all_tracks.track_id` (track_xref_track_id_fkey)
+
+**Indexes:**
+- `track_xref_pkey`: CREATE UNIQUE INDEX track_xref_pkey ON enrich.track_xref USING btree (track_id)
+- `ix_track_xref_isrc`: CREATE INDEX ix_track_xref_isrc ON enrich.track_xref USING btree (track_isrc) WHERE (track_isrc IS NOT NULL)
+- `ix_track_xref_mbid`: CREATE INDEX ix_track_xref_mbid ON enrich.track_xref USING btree (musicbrainz_recording_id) WHERE (musicbrainz_recording_id IS NOT NULL)
+
 ## Schema exercises
 
 ### exercises.exercise_attempts (TABLE)
