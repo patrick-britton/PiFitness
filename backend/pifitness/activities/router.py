@@ -212,7 +212,19 @@ def process_generator(req: ProcessActivityRequest):
         # -------------------------------------------------------------------
         if not has_error:
             yield json.dumps(_start_event("sync_details")) + "\n"
-            result = run_step("sync_details", ultimate_task_executioner, force_task_id=19)
+            # vw_activity_ids_to_sync excludes the newest qualifying run so auto-sync
+            # reserves it for manual processing; pass its activity_id explicitly when
+            # it has not been downloaded yet.
+            sync_aid: Optional[int] = None
+            try:
+                candidate_aid = _resolve_activity_id("Run" if is_last_run else "Walk")
+                if candidate_aid is not None:
+                    act = get_activity_by_id(candidate_aid)
+                    if act and not act.get("is_downloaded"):
+                        sync_aid = candidate_aid
+            except Exception:
+                sync_aid = None
+            result = run_step("sync_details", ultimate_task_executioner, force_task_id=19, aid=sync_aid)
             yield json.dumps(_step_to_dict(result)) + "\n"
             if result.status == "error":
                 has_error = True
@@ -1251,7 +1263,7 @@ def _run_postprocess_task(activity_id: int):
     act = get_activity_by_id(activity_id)
     if act and not act.get("is_downloaded"):
         try:
-            ultimate_task_executioner(force_task_id=19)
+            ultimate_task_executioner(force_task_id=19, aid=activity_id)
         except Exception as e:
             print(f"Detail sync for activity {activity_id} encountered: {e}")
     activity_post_processing(manual_list=[activity_id])
