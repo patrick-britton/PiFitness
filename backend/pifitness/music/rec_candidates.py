@@ -116,7 +116,7 @@ def _get_artist_elo_map(playlist_id: str) -> dict[str, float]:
 
 
 def _fetch_similar_track_candidates(seed_track_ids: list[str]) -> list[dict[str, Any]]:
-    """Query enrich.similar_tracks for seed tracks and join known local track metadata."""
+    """Query enrich.vw_similar_tracks_normalized and match local tracks by ID, ISRC, or title+artist."""
     if not seed_track_ids:
         return []
     return sql_to_dict(
@@ -126,7 +126,7 @@ def _fetch_similar_track_candidates(seed_track_ids: list[str]) -> list[dict[str,
             st.similar_artist,
             st.similar_track_id,
             st.similar_isrc,
-            COALESCE(st.similarity_score, 0.5) AS similarity_score,
+            COALESCE(st.normalized_similarity_score, 0.50)::float AS similarity_score,
             st.source,
             t.track_id AS local_track_id,
             t.track_isrc AS local_isrc,
@@ -134,12 +134,18 @@ def _fetch_similar_track_candidates(seed_track_ids: list[str]) -> list[dict[str,
             t.artist_id AS local_artist_id,
             t.artist_display_name AS local_artist_name,
             t.popularity AS local_popularity
-        FROM enrich.similar_tracks st
+        FROM enrich.vw_similar_tracks_normalized st
         LEFT JOIN music.all_tracks t
             ON (st.similar_track_id IS NOT NULL AND t.track_id = st.similar_track_id)
             OR (st.similar_isrc IS NOT NULL AND t.track_isrc = st.similar_isrc)
+            OR (
+                st.similar_title IS NOT NULL
+                AND st.similar_artist IS NOT NULL
+                AND LOWER(t.track_name) = LOWER(st.similar_title)
+                AND LOWER(t.artist_display_name) = LOWER(st.similar_artist)
+            )
         WHERE st.track_id = ANY(%s)
-        ORDER BY st.similarity_score DESC NULLS LAST
+        ORDER BY st.normalized_similarity_score DESC NULLS LAST
         """,
         params=(seed_track_ids,),
     ) or []
@@ -156,9 +162,9 @@ def _fetch_similar_artist_candidates(
         SELECT
             sa.similar_artist_id,
             sa.similar_artist_name,
-            MAX(COALESCE(sa.similarity_score, 0.5)) AS similarity_score,
+            MAX(COALESCE(sa.normalized_similarity_score, 0.50))::float AS similarity_score,
             MAX(sa.source) AS source
-        FROM enrich.similar_artists sa
+        FROM enrich.vw_similar_artists_normalized sa
         WHERE sa.artist_id = ANY(%s)
         GROUP BY sa.similar_artist_id, sa.similar_artist_name
         ORDER BY similarity_score DESC
@@ -279,14 +285,14 @@ def _fetch_similar_artist_candidates(
     return results
 
 
-def _resolve_candidate_spotify(raw: dict[str, Any], sp: Any) -> dict[str, Any] | None:
+def resolve_candidate_spotify(candidate: dict[str, Any], sp: Any) -> dict[str, Any] | None:
     """Resolve missing Spotify track_id or ISRC using Spotipy when available."""
-    track_id = raw.get("local_track_id") or raw.get("similar_track_id")
-    isrc = raw.get("local_isrc") or raw.get("similar_isrc")
-    track_name = raw.get("local_track_name") or raw.get("similar_title") or ""
-    artist_name = raw.get("local_artist_name") or raw.get("similar_artist") or ""
-    artist_id = raw.get("local_artist_id")
-    popularity = raw.get("local_popularity")
+    track_id = candidate.get("track_id")
+    isrc = candidate.get("isrc")
+    track_name = candidate.get("track_name") or ""
+    artist_name = candidate.get("artist_name") or ""
+    artist_id = candidate.get("artist_id")
+    popularity = candidate.get("spotify_popularity")
 
     if (not track_id or not isrc) and sp is not None:
         try:
@@ -308,18 +314,46 @@ def _resolve_candidate_spotify(raw: dict[str, Any], sp: Any) -> dict[str, Any] |
                 if artists:
                     artist_id = artist_id or artists[0].get("id")
                     artist_name = artist_name or artists[0].get("name") or ""
-                if popularity is None:
-                    popularity = tr.get("popularity")
+                if popularity is None or popularity == 0.0:
+                    pop_val = tr.get("popularity")
+                    if pop_val is not None:
+                        popularity = float(pop_val)
         except Exception as exc:
             logger.debug("Spotify resolution failed for %s - %s: %s", artist_name, track_name, exc)
 
     if not track_id or not isrc:
         return None
 
+    updated = dict(candidate)
+    updated["isrc"] = isrc
+    updated["track_id"] = track_id
+    updated["track_uri"] = f"spotify:track:{track_id}"
+    updated["track_name"] = track_name
+    updated["artist_id"] = artist_id
+    updated["artist_name"] = artist_name
+    if popularity is not None:
+        updated["spotify_popularity"] = float(popularity)
+        if (updated.get("popularity") or 0.0) == 0.0:
+            updated["popularity"] = float(popularity)
+    return updated
+
+
+def _to_candidate_stub(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Convert a raw similarity row into an un-resolved candidate dict."""
+    track_id = raw.get("local_track_id") or raw.get("similar_track_id")
+    isrc = raw.get("local_isrc") or raw.get("similar_isrc")
+    track_name = (raw.get("local_track_name") or raw.get("similar_title") or "").strip()
+    artist_name = (raw.get("local_artist_name") or raw.get("similar_artist") or "").strip()
+    artist_id = raw.get("local_artist_id")
+    popularity = raw.get("local_popularity")
+
+    if not (track_id and isrc) and not (track_name and artist_name):
+        return None
+
     return {
         "isrc": isrc,
         "track_id": track_id,
-        "track_uri": f"spotify:track:{track_id}",
+        "track_uri": f"spotify:track:{track_id}" if track_id else None,
         "track_name": track_name,
         "artist_id": artist_id,
         "artist_name": artist_name,
@@ -409,49 +443,52 @@ def _enrich_candidate_features(
     return candidates
 
 
-def collect_candidates_for_playlist(playlist_id: str, sp: Any = None) -> list[dict[str, Any]]:
-    """Return deduplicated, un-owned recommendation candidates for a playlist."""
+def collect_candidates_for_playlist(
+    playlist_id: str, sp: Any = None, excluded_isrcs: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """Return deduplicated, un-owned recommendation candidates prior to Spotify resolution."""
     seed_track_ids, seed_artist_ids = _get_playlist_seeds(playlist_id)
     if not seed_track_ids and not seed_artist_ids:
         return []
 
     client = _unwrap_spotify_client(sp)
-    excluded_isrcs = _get_excluded_isrcs(playlist_id)
+    if excluded_isrcs is None:
+        excluded_isrcs = _get_excluded_isrcs(playlist_id)
     playlist_tags = _get_playlist_tags(seed_track_ids, seed_artist_ids)
     artist_elo_map = _get_artist_elo_map(playlist_id)
 
     raw_candidates = _fetch_similar_track_candidates(seed_track_ids)
     raw_candidates.extend(_fetch_similar_artist_candidates(seed_artist_ids, client))
 
-    deduped_by_isrc: dict[str, dict[str, Any]] = {}
-    spotify_lookups = 0
+    deduped: dict[str, dict[str, Any]] = {}
 
     for raw in raw_candidates:
-        needs_lookup = not (
-            (raw.get("local_track_id") or raw.get("similar_track_id"))
-            and (raw.get("local_isrc") or raw.get("similar_isrc"))
+        stub = _to_candidate_stub(raw)
+        if stub is None:
+            continue
+
+        isrc = stub.get("isrc")
+        if isrc and isrc in excluded_isrcs:
+            continue
+
+        dedupe_key = (
+            f"isrc:{isrc}"
+            if isrc
+            else f"ta:{stub['track_name'].lower()}|{stub['artist_name'].lower()}"
         )
-        if needs_lookup:
-            if client is None or spotify_lookups >= _MAX_SPOTIFY_RESOLUTIONS:
-                continue
-            spotify_lookups += 1
-
-        resolved = _resolve_candidate_spotify(raw, client)
-        if resolved is None:
-            continue
-
-        isrc = resolved["isrc"]
-        if isrc in excluded_isrcs:
-            continue
-
-        existing = deduped_by_isrc.get(isrc)
+        existing = deduped.get(dedupe_key)
         if existing is None:
-            deduped_by_isrc[isrc] = resolved
+            deduped[dedupe_key] = stub
         else:
             existing["neighbor_similarity"] = max(
-                existing["neighbor_similarity"], resolved["neighbor_similarity"]
+                existing["neighbor_similarity"], stub["neighbor_similarity"]
             )
+            if not existing.get("track_id") and stub.get("track_id"):
+                existing["track_id"] = stub["track_id"]
+                existing["track_uri"] = stub["track_uri"]
+            if not existing.get("artist_id") and stub.get("artist_id"):
+                existing["artist_id"] = stub["artist_id"]
 
     return _enrich_candidate_features(
-        list(deduped_by_isrc.values()), playlist_tags, artist_elo_map
+        list(deduped.values()), playlist_tags, artist_elo_map
     )

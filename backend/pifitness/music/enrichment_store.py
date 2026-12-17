@@ -345,6 +345,14 @@ def _store_artist_result(
             source = sim.get("source")
             if not source:
                 continue
+            sim_artist_id = sim.get("similar_artist_id")
+            if sim_artist_id:
+                cur.execute(
+                    "SELECT 1 FROM music.all_artists WHERE artist_id = %s",
+                    (sim_artist_id,),
+                )
+                if cur.fetchone() is None:
+                    sim_artist_id = None
             cur.execute(
                 """
                 INSERT INTO enrich.similar_artists (
@@ -358,7 +366,7 @@ def _store_artist_result(
                     artist_id,
                     source,
                     sim.get("similar_artist_name"),
-                    sim.get("similar_artist_id"),
+                    sim_artist_id,
                     sim.get("similar_mbid"),
                     sim.get("similarity_score"),
                 ),
