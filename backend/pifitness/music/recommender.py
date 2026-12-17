@@ -9,11 +9,16 @@ from pifitness.core.db import get_conn, sql_to_dict
 from pifitness.core.logging import log_app_event
 from pifitness.integrations.spotify.provider import get_spotify_client
 from pifitness.music.functions import ensure_playlist_relationships, playlist_upload
-from pifitness.music.rec_candidates import collect_candidates_for_playlist
+from pifitness.music.rec_candidates import (
+    _get_excluded_isrcs,
+    collect_candidates_for_playlist,
+    resolve_candidate_spotify,
+)
 
 logger = logging.getLogger(__name__)
 
 _RECOMMENDATION_TARGET_COUNT = 50
+_MAX_POST_RANK_SPOTIFY_LOOKUPS = 100
 _DEFAULT_ELO = 1500.0
 
 
@@ -168,7 +173,10 @@ def refresh_all_recommendations(
                     summary["playlists_skipped_full"] += 1
                     continue
 
-            candidates = collect_candidates_for_playlist(playlist_id, sp=sp)
+            excluded_isrcs = _get_excluded_isrcs(playlist_id)
+            candidates = collect_candidates_for_playlist(
+                playlist_id, sp=sp, excluded_isrcs=excluded_isrcs
+            )
             if not candidates:
                 summary["playlists_without_candidates"] += 1
                 continue
@@ -183,7 +191,30 @@ def refresh_all_recommendations(
                 ),
                 reverse=True,
             )
-            top_candidates = scored[:_RECOMMENDATION_TARGET_COUNT]
+
+            top_candidates: list[dict[str, Any]] = []
+            seen_isrcs: set[str] = set()
+            spotify_lookups = 0
+            for cand in scored:
+                if len(top_candidates) >= _RECOMMENDATION_TARGET_COUNT:
+                    break
+                needs_lookup = not (cand.get("track_id") and cand.get("isrc"))
+                if needs_lookup:
+                    if sp is None or spotify_lookups >= _MAX_POST_RANK_SPOTIFY_LOOKUPS:
+                        continue
+                    spotify_lookups += 1
+                resolved = resolve_candidate_spotify(cand, sp)
+                if resolved is None:
+                    continue
+                isrc = resolved["isrc"]
+                if isrc in excluded_isrcs or isrc in seen_isrcs:
+                    continue
+                seen_isrcs.add(isrc)
+                top_candidates.append(resolved)
+
+            if not top_candidates:
+                summary["playlists_without_candidates"] += 1
+                continue
 
             _persist_recommendations(playlist_id, top_candidates)
 

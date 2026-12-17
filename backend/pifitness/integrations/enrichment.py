@@ -169,7 +169,7 @@ def _deezer_artist(artist: dict, ids: dict, include_related: bool = True) -> dic
                     {
                         "source": "deezer",
                         "similar_artist_name": rel_name or None,
-                        "similar_artist_id": str(rel_id) if rel_id else None,
+                        "similar_artist_id": None,
                         "similar_mbid": None,
                         "similarity_score": round(max(0.1, 1.0 - (rank_idx * 0.03)), 4),
                     }

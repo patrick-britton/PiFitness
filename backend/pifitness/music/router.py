@@ -516,13 +516,24 @@ async def now_playing_skip():
         raise HTTPException(status_code=500, detail=f"Failed to skip: {str(e)}")
 
 
+def _remove_track_from_rec_playlist(sp, ctx: dict, track_id: str | None) -> None:
+    """Remove a track from the Spotify (r) recommendation playlist when available."""
+    rec_playlist_id = ctx.get("playlistId")
+    if not sp or not rec_playlist_id or not track_id:
+        return
+    try:
+        sp.playlist_remove_all_occurrences_of_items(rec_playlist_id, [track_id])
+    except Exception:
+        pass
+
+
 @router.post("/now-playing/promote")
 async def now_playing_promote():
     """
     Promote the current recommendation to its parent playlist.
 
     Adds the track locally and on Spotify, records the promotion decision,
-    removes it from the recommendation set, and seeds a rating.
+    removes it from the recommendation set and Spotify (r) playlist, and seeds a rating.
     """
     state = resolve_now_playing()
     if not state.get("playing") or not state.get("track"):
@@ -553,6 +564,7 @@ async def now_playing_promote():
             sp.playlist_add_items(parent_id, [track_id])
         except Exception:
             pass
+        _remove_track_from_rec_playlist(sp, ctx, track_id)
 
     record_recommendation_decision(parent_id, isrc, was_promoted=True)
     remove_recommendation(parent_id, isrc)
@@ -571,7 +583,7 @@ async def now_playing_soft_reject():
     Soft-reject the current recommendation.
 
     Writes a recommendation exclusion carrying the predicted rating and
-    removes the track from the recommendation set.
+    removes the track from the recommendation set and Spotify (r) playlist.
     """
     state = resolve_now_playing()
     if not state.get("playing") or not state.get("track"):
@@ -592,6 +604,9 @@ async def now_playing_soft_reject():
     add_soft_rejection_exclusion(parent_id, isrc, predicted_elo)
     remove_recommendation(parent_id, isrc)
 
+    sp = get_spotify_client_for_music()
+    _remove_track_from_rec_playlist(sp, ctx, track.get("trackId"))
+
     return {"ok": True, "message": f"{track['trackName']} excluded from future recommendations"}
 
 
@@ -601,7 +616,7 @@ async def now_playing_hard_reject():
     Hard-reject the current recommendation.
 
     Records the rejection decision, removes the track from the recommendation
-    set, and advances to the next track.
+    set and Spotify (r) playlist, and advances to the next track.
     """
     state = resolve_now_playing()
     if not state.get("playing") or not state.get("track"):
@@ -623,6 +638,7 @@ async def now_playing_hard_reject():
     remove_recommendation(parent_id, isrc)
 
     sp = get_spotify_client_for_music()
+    _remove_track_from_rec_playlist(sp, ctx, track.get("trackId"))
     if sp:
         try:
             sp.next_track()

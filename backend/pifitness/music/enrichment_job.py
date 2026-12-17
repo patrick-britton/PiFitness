@@ -45,10 +45,11 @@ def _process_single_entities(
     id_keys: tuple[str, ...],
     enrich_fn: Any,
     dynamic_only: bool = False,
-) -> tuple[int, int]:
+) -> tuple[int, int, str | None]:
     """Run enrichment and persistence for a list of tracks or artists."""
     processed = 0
     errors = 0
+    first_error: str | None = None
     for item in items:
         entity_id = item.get(id_field)
         if not entity_id:
@@ -60,30 +61,34 @@ def _process_single_entities(
             processed += 1
         except Exception as exc:
             errors += 1
+            if first_error is None:
+                first_error = f"{entity_type} {entity_id}: {exc}"
             log_app_event(
                 "enrichment",
                 f"Failed {entity_type} enrichment for {entity_id}",
                 err=str(exc),
             )
-    return processed, errors
+    return processed, errors, first_error
 
 
 def _process_popularity_refresh(
     popularity_tracks: list[dict[str, Any]],
     single_budget: int,
-) -> tuple[int, int]:
+) -> tuple[int, int, str | None]:
     """Refresh >= 7-day-old popularity metrics via batch first, then single-track fallback."""
     if not popularity_tracks:
-        return 0, 0
+        return 0, 0, None
 
     refreshed = 0
     errors = 0
+    first_error: str | None = None
     covered_ids: set[str] = set()
 
     try:
         batch_results = enrich_tracks_batch(popularity_tracks)
     except Exception as exc:
         errors += 1
+        first_error = f"batch popularity: {exc}"
         batch_results = {}
         log_app_event("enrichment", "Batch popularity enrichment failed", err=str(exc))
 
@@ -94,6 +99,8 @@ def _process_popularity_refresh(
             refreshed += 1
         except Exception as exc:
             errors += 1
+            if first_error is None:
+                first_error = f"store popularity {track_id}: {exc}"
             log_app_event(
                 "enrichment",
                 f"Failed storing batch popularity for {track_id}",
@@ -105,7 +112,7 @@ def _process_popularity_refresh(
             t for t in popularity_tracks
             if t.get("track_id") and t.get("track_id") not in covered_ids
         ][:single_budget]
-        fallback_done, fallback_errs = _process_single_entities(
+        fallback_done, fallback_errs, fallback_first_err = _process_single_entities(
             fallback_tracks,
             "track",
             "track_id",
@@ -115,8 +122,10 @@ def _process_popularity_refresh(
         )
         refreshed += fallback_done
         errors += fallback_errs
+        if first_error is None:
+            first_error = fallback_first_err
 
-    return refreshed, errors
+    return refreshed, errors, first_error
 
 
 def run_nightly_enrichment(single_cap: int = 100, batch_cap: int = 500) -> dict:
@@ -130,7 +139,7 @@ def run_nightly_enrichment(single_cap: int = 100, batch_cap: int = 500) -> dict:
     basic_artists = (queue.get("basic_artists") or [])[:single_limit]
     popularity_tracks = (queue.get("popularity_tracks") or [])[:batch_limit]
 
-    tracks_enriched, track_errors = _process_single_entities(
+    tracks_enriched, track_errors, track_err = _process_single_entities(
         basic_tracks,
         "track",
         "track_id",
@@ -138,7 +147,7 @@ def run_nightly_enrichment(single_cap: int = 100, batch_cap: int = 500) -> dict:
         enrich_track,
         dynamic_only=False,
     )
-    artists_enriched, artist_errors = _process_single_entities(
+    artists_enriched, artist_errors, artist_err = _process_single_entities(
         basic_artists,
         "artist",
         "artist_id",
@@ -148,12 +157,13 @@ def run_nightly_enrichment(single_cap: int = 100, batch_cap: int = 500) -> dict:
     )
 
     remaining_single_budget = max(0, single_limit - tracks_enriched)
-    popularity_refreshed, pop_errors = _process_popularity_refresh(
+    popularity_refreshed, pop_errors, pop_err = _process_popularity_refresh(
         popularity_tracks,
         remaining_single_budget,
     )
 
     total_errors = track_errors + artist_errors + pop_errors
+    first_error = track_err or artist_err or pop_err
     elapsed_sec = round(time.monotonic() - started, 2)
     summary = {
         "tracks_enriched": tracks_enriched,
@@ -170,5 +180,11 @@ def run_nightly_enrichment(single_cap: int = 100, batch_cap: int = 500) -> dict:
         ),
         exec_time=elapsed_sec,
         data_event=summary,
+        err=first_error,
     )
+    if total_errors > 0:
+        raise RuntimeError(
+            f"Enrichment finished with {total_errors} error(s); "
+            f"tracks={tracks_enriched}, artists={artists_enriched}. First error: {first_error}"
+        )
     return summary

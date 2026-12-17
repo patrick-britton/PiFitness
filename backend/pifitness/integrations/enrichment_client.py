@@ -486,11 +486,7 @@ def listenbrainz_similar_tracks(recording_mbid: str, limit: int = 25) -> list[di
         if not sim_title and not sim_mbid:
             continue
         if isinstance(raw_score, (int, float)):
-            sim_score: float | None = (
-                float(raw_score)
-                if raw_score <= 1.0
-                else round(min(1.0, float(raw_score) / 1000.0), 4)
-            )
+            sim_score: float | None = float(raw_score)
         else:
             sim_score = None
         similar.append(
