@@ -168,14 +168,59 @@ def _fetch_similar_artist_candidates(
     ) or []
 
     results: list[dict[str, Any]] = []
-    matched_artist_ids = [
-        r["similar_artist_id"] for r in sim_artists if r.get("similar_artist_id")
-    ]
-    sim_score_by_artist = {
-        r["similar_artist_id"]: float(r["similarity_score"])
-        for r in sim_artists
-        if r.get("similar_artist_id")
-    }
+    sim_score_by_artist: dict[str, float] = {}
+    unresolved_names: list[tuple[str, float]] = []
+
+    for r in sim_artists:
+        score = float(r["similarity_score"])
+        aid = r.get("similar_artist_id")
+        if aid:
+            sim_score_by_artist[aid] = max(sim_score_by_artist.get(aid, 0.0), score)
+        elif r.get("similar_artist_name"):
+            unresolved_names.append((str(r["similar_artist_name"]).strip(), score))
+
+    if unresolved_names:
+        lower_names = list({name.lower() for name, _ in unresolved_names if name})
+        local_artist_rows = (
+            sql_to_dict(
+                """
+                SELECT artist_id, LOWER(artist_name) AS lname
+                FROM music.all_artists
+                WHERE LOWER(artist_name) = ANY(%s)
+                  AND artist_id IS NOT NULL
+                """,
+                params=(lower_names,),
+            )
+            or []
+        )
+        local_by_lname = {
+            row["lname"]: row["artist_id"]
+            for row in local_artist_rows
+            if row.get("lname") and row.get("artist_id")
+        }
+
+        still_unresolved: list[tuple[str, float]] = []
+        for name, score in unresolved_names:
+            aid = local_by_lname.get(name.lower())
+            if aid:
+                sim_score_by_artist[aid] = max(sim_score_by_artist.get(aid, 0.0), score)
+            else:
+                still_unresolved.append((name, score))
+
+        if sp is not None and still_unresolved:
+            for name, score in still_unresolved[:10]:
+                try:
+                    res = sp.search(q=f"artist:{name}", type="artist", limit=1) or {}
+                    items = (res.get("artists") or {}).get("items") or []
+                    if items and items[0].get("id"):
+                        aid = items[0]["id"]
+                        sim_score_by_artist[aid] = max(
+                            sim_score_by_artist.get(aid, 0.0), score
+                        )
+                except Exception as exc:
+                    logger.debug("Spotify artist search failed for %s: %s", name, exc)
+
+    matched_artist_ids = list(sim_score_by_artist.keys())
 
     if matched_artist_ids:
         local_tracks = sql_to_dict(
