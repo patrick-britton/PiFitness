@@ -279,3 +279,10 @@ WHERE NOT EXISTS (
     FROM tasks.task_configuration
     WHERE python_execution_function = 'pifitness.worker.backend_tasks.nightly_recommendations'
 );
+
+-- migrate:down
+
+DELETE FROM tasks.task_configuration
+WHERE python_execution_function = 'pifitness.worker.backend_tasks.nightly_recommendations';
+
+DROP SCHEMA IF EXISTS enrich CASCADE;

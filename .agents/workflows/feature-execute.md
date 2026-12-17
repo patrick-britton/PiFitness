@@ -32,7 +32,7 @@ Standard gate; required status `reviewed` or `in-progress`.
 
 1. `python tools/workflow/fd.py start <id> T##`.
 2. Read the task's `Finding:` lines first and treat them as established. Do not re-run lineage or search for anything they state. Then read only what the task needs: its `pattern` and `read` anchors and the parts of `modify` files you will change. For a `planned` anchor use the creating task's `Interface:` lines; do not read ahead in the plan. If a `Finding:` turns out wrong, go to step 5 as a plan problem.
-3. Make the change in `Detail`, in the anchored files only. Follow the principle doc for the task's surface; match `Interface:` lines exactly; match the `pattern` anchor's style; migrations are additive only with a `COMMENT` on every new table and column.
+3. Make the change in `Detail`, in the anchored files only. Follow the principle doc for the task's surface; match `Interface:` lines exactly; match the `pattern` anchor's style; migrations are additive only, include `-- migrate:up` and `-- migrate:down` blocks for `dbmate`, and have a `COMMENT` on every new table and column.
 4. If the task cannot be done inside its anchors, or its `Verify` is itself wrong, go to step 5. Do not edit extra files or change `Verify`.
 
 ## 4. Prove it

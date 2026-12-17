@@ -145,6 +145,7 @@ def _parse_dbmate_up(sql_text: str) -> tuple[str, bool]:
     use_tx = True
     up_lines: list[str] = []
     in_up = False
+    has_down = False
     for line in sql_text.splitlines(keepends=True):
         stripped = line.strip()
         if re.match(r"^--\s*migrate:up\b", stripped):
@@ -153,11 +154,14 @@ def _parse_dbmate_up(sql_text: str) -> tuple[str, bool]:
                 use_tx = False
             continue
         if re.match(r"^--\s*migrate:down\b", stripped):
+            has_down = True
             break
         if in_up:
             up_lines.append(line)
     if not in_up:
-        return sql_text, use_tx
+        raise ValueError("dbmate requires each migration to define an up block with '-- migrate:up'")
+    if not has_down:
+        raise ValueError("dbmate requires each migration to define a down block with '-- migrate:down'")
     return "".join(up_lines), use_tx
 
 

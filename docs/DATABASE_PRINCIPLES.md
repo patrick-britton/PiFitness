@@ -75,4 +75,5 @@ Calculations that aggregate data across time-series rows or complex joins (such 
 
 * **Constraints Over Conventions:** Data integrity is enforced at the database level using `FOREIGN KEY` constraints, `NOT NULL` columns, `CHECK` constraints, and `UNIQUE` indexes. Application code must not rely solely on convention to keep relational state valid.
 * **Migration Ledger:** Schema changes are version-controlled in `deploy/migrations/` using timestamped migration scripts. Migrations must be idempotent, tested against the local DEV database, and backward-compatible.
+* **dbmate Block Format:** Every migration in `deploy/migrations/` is executed by `dbmate` in Test/Prod and **must** include both `-- migrate:up` and `-- migrate:down` blocks (even if the down block is a no-op comment or rollback statement).
 * **Offline Schema Documentation:** The physical schema is automatically reflected in `docs/data/schema.generated.md` via `tools/db/schema_map.py`. This document must be kept in sync whenever migrations alter the schema.
