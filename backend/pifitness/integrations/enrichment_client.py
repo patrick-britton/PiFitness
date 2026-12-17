@@ -19,8 +19,8 @@ import requests
 logger = logging.getLogger(__name__)
 
 MIN_HOST_INTERVAL_S = 1.05
-DEFAULT_TIMEOUT_S = 20.0
-DEFAULT_MAX_RETRIES = 4
+DEFAULT_TIMEOUT_S = 10.0
+DEFAULT_MAX_RETRIES = 2
 USER_AGENT = "PiFitness/1.0 (https://github.com/rickb/pifitness; contact@pifitness.local)"
 
 MUSICBRAINZ_BASE_URL = "https://musicbrainz.org/ws/2"

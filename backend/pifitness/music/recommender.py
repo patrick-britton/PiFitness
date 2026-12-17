@@ -133,7 +133,9 @@ def _get_target_playlists() -> list[dict[str, Any]]:
     ) or []
 
 
-def refresh_all_recommendations(client: Any = None) -> dict[str, Any]:
+def refresh_all_recommendations(
+    client: Any = None, force_refresh: bool = True
+) -> dict[str, Any]:
     """Generate recommendations and sync (r) child playlists for all make_recs=true playlists."""
     active_client = get_spotify_client(client)
     ensured = ensure_playlist_relationships(active_client)
@@ -160,10 +162,11 @@ def refresh_all_recommendations(client: Any = None) -> dict[str, Any]:
             continue
 
         try:
-            current_count = _get_child_playlist_track_count(child_id, sp)
-            if current_count >= _RECOMMENDATION_TARGET_COUNT:
-                summary["playlists_skipped_full"] += 1
-                continue
+            if not force_refresh:
+                current_count = _get_child_playlist_track_count(child_id, sp)
+                if current_count >= _RECOMMENDATION_TARGET_COUNT:
+                    summary["playlists_skipped_full"] += 1
+                    continue
 
             candidates = collect_candidates_for_playlist(playlist_id, sp=sp)
             if not candidates:

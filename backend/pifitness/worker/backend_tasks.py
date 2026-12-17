@@ -535,8 +535,56 @@ def run_health_checks():
     return overall, checks
 
 
-def nightly_recommendations(single_cap: int = 100, batch_cap: int = 500):
-    """Run nightly music enrichment followed by recommendation generation."""
+def run_music_enrichment(single_cap: int = 25, batch_cap: int = 200):
+    """Enrich a small batch of un-enriched tracks/artists for recommendation playlists."""
+    from pifitness.music.enrichment_job import run_nightly_enrichment
+
+    st = start_timer()
+    log_app_event(cat="Recommendations", desc="Starting music enrichment batch")
+    try:
+        enrich_result = run_nightly_enrichment(single_cap=single_cap, batch_cap=batch_cap)
+        log_app_event(
+            cat="Recommendations",
+            desc=f"Music enrichment batch complete: {enrich_result}",
+            exec_time=elapsed_ms(st),
+        )
+        return enrich_result
+    except Exception as e:
+        log_app_event(
+            cat="Recommendations",
+            desc="Music enrichment batch failed",
+            err=e,
+            exec_time=elapsed_ms(st),
+        )
+        raise
+
+
+def populate_recommendations():
+    """Score candidates and refresh (r) recommendation playlists."""
+    from pifitness.music.recommender import refresh_all_recommendations
+
+    st = start_timer()
+    log_app_event(cat="Recommendations", desc="Starting recommendation population")
+    try:
+        rec_result = refresh_all_recommendations()
+        log_app_event(
+            cat="Recommendations",
+            desc=f"Recommendation population complete: {rec_result}",
+            exec_time=elapsed_ms(st),
+        )
+        return rec_result
+    except Exception as e:
+        log_app_event(
+            cat="Recommendations",
+            desc="Recommendation population failed",
+            err=e,
+            exec_time=elapsed_ms(st),
+        )
+        raise
+
+
+def nightly_recommendations(single_cap: int = 25, batch_cap: int = 200):
+    """Run music enrichment followed by recommendation generation."""
     from pifitness.music.enrichment_job import run_nightly_enrichment
     from pifitness.music.recommender import refresh_all_recommendations
 

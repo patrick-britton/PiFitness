@@ -7,6 +7,7 @@ client in enrichment_client.py. Last.fm is intentionally excluded.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import math
 from typing import Any
@@ -402,7 +403,24 @@ def enrich_track(track: dict, ids: dict, dynamic_only: bool = False) -> dict:
     match_confidence = known_ids.get("match_confidence") or 0.0
 
     if not dynamic_only or not mb_id:
-        mb_res = musicbrainz_track(track, known_ids)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_mb = pool.submit(musicbrainz_track, track, known_ids)
+            f_dz = pool.submit(_deezer_track, track, known_ids)
+            f_adb = pool.submit(_theaudiodb_track, track, known_ids) if not dynamic_only else None
+            discogs_headers = _discogs_auth_headers() if not dynamic_only else None
+            f_dg = pool.submit(_discogs_track, track, known_ids, discogs_headers) if discogs_headers else None
+
+            mb_res = f_mb.result()
+            dz_res = f_dz.result()
+            adb_res = f_adb.result() if f_adb else None
+            dg_res = f_dg.result() if f_dg else None
+    else:
+        mb_res = None
+        dz_res = _deezer_track(track, known_ids)
+        adb_res = None
+        dg_res = None
+
+    if mb_res is not None:
         if mb_res.get("raw_payload") is not None:
             raw_entries.append(
                 {
@@ -420,7 +438,6 @@ def enrich_track(track: dict, ids: dict, dynamic_only: bool = False) -> dict:
             for item in mb_res.get("tags") or []:
                 tags.append({"source": "musicbrainz", "tag": item["tag"], "weight": item["weight"]})
 
-    dz_res = _deezer_track(track, known_ids)
     if dz_res.get("raw_payload") is not None:
         raw_entries.append(
             {
@@ -443,8 +460,7 @@ def enrich_track(track: dict, ids: dict, dynamic_only: bool = False) -> dict:
                 }
             )
 
-    if not dynamic_only:
-        adb_res = _theaudiodb_track(track, known_ids)
+    if adb_res is not None:
         if adb_res.get("raw_payload") is not None:
             raw_entries.append(
                 {
@@ -473,34 +489,32 @@ def enrich_track(track: dict, ids: dict, dynamic_only: bool = False) -> dict:
                     }
                 )
 
-        discogs_headers = _discogs_auth_headers()
-        if discogs_headers:
-            dg_res = _discogs_track(track, known_ids, discogs_headers)
-            if dg_res.get("raw_payload") is not None:
-                raw_entries.append(
+    if dg_res is not None:
+        if dg_res.get("raw_payload") is not None:
+            raw_entries.append(
+                {
+                    "source": "discogs",
+                    "source_entity_id": dg_res.get("discogs_release_id"),
+                    "http_status": dg_res.get("raw_status"),
+                    "payload": dg_res["raw_payload"],
+                }
+            )
+        if dg_res.get("found"):
+            known_ids["discogs_release_id"] = dg_res.get("discogs_release_id") or known_ids.get(
+                "discogs_release_id"
+            )
+            for item in dg_res.get("tags") or []:
+                tags.append({"source": "discogs", "tag": item["tag"], "weight": item["weight"]})
+            if dg_res.get("popularity_score") is not None:
+                stats.append(
                     {
                         "source": "discogs",
-                        "source_entity_id": dg_res.get("discogs_release_id"),
-                        "http_status": dg_res.get("raw_status"),
-                        "payload": dg_res["raw_payload"],
+                        "listen_count": None,
+                        "listener_count": None,
+                        "popularity_rank": None,
+                        "popularity_score": dg_res.get("popularity_score"),
                     }
                 )
-            if dg_res.get("found"):
-                known_ids["discogs_release_id"] = dg_res.get("discogs_release_id") or known_ids.get(
-                    "discogs_release_id"
-                )
-                for item in dg_res.get("tags") or []:
-                    tags.append({"source": "discogs", "tag": item["tag"], "weight": item["weight"]})
-                if dg_res.get("popularity_score") is not None:
-                    stats.append(
-                        {
-                            "source": "discogs",
-                            "listen_count": None,
-                            "listener_count": None,
-                            "popularity_rank": None,
-                            "popularity_score": dg_res.get("popularity_score"),
-                        }
-                    )
 
     if mb_id:
         lb_map = listenbrainz_popularity_batch([mb_id], "recording")
@@ -563,7 +577,21 @@ def enrich_artist(artist: dict, ids: dict, dynamic_only: bool = False) -> dict:
     match_confidence = known_ids.get("match_confidence") or 0.0
 
     if not dynamic_only or not mb_id:
-        mb_res = musicbrainz_artist(artist, known_ids)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_mb = pool.submit(musicbrainz_artist, artist, known_ids)
+            f_dz = pool.submit(_deezer_artist, artist, known_ids, not dynamic_only)
+            discogs_headers = _discogs_auth_headers() if not dynamic_only else None
+            f_dg = pool.submit(_discogs_artist, artist, known_ids, discogs_headers) if discogs_headers else None
+
+            mb_res = f_mb.result()
+            dz_res = f_dz.result()
+            dg_res = f_dg.result() if f_dg else None
+    else:
+        mb_res = None
+        dz_res = _deezer_artist(artist, known_ids, include_related=False)
+        dg_res = None
+
+    if mb_res is not None:
         if mb_res.get("raw_payload") is not None:
             raw_entries.append(
                 {
@@ -581,7 +609,6 @@ def enrich_artist(artist: dict, ids: dict, dynamic_only: bool = False) -> dict:
             for item in mb_res.get("tags") or []:
                 tags.append({"source": "musicbrainz", "tag": item["tag"], "weight": item["weight"]})
 
-    dz_res = _deezer_artist(artist, known_ids, include_related=not dynamic_only)
     if dz_res.get("raw_payload") is not None:
         raw_entries.append(
             {
@@ -622,22 +649,20 @@ def enrich_artist(artist: dict, ids: dict, dynamic_only: bool = False) -> dict:
             for item in adb_res.get("tags") or []:
                 tags.append({"source": "theaudiodb", "tag": item["tag"], "weight": item["weight"]})
 
-        discogs_headers = _discogs_auth_headers()
-        if discogs_headers:
-            dg_res = _discogs_artist(artist, known_ids, discogs_headers)
-            if dg_res.get("raw_payload") is not None:
-                raw_entries.append(
-                    {
-                        "source": "discogs",
-                        "source_entity_id": dg_res.get("discogs_artist_id"),
-                        "http_status": dg_res.get("raw_status"),
-                        "payload": dg_res["raw_payload"],
-                    }
-                )
-            if dg_res.get("found"):
-                known_ids["discogs_artist_id"] = dg_res.get("discogs_artist_id") or known_ids.get(
-                    "discogs_artist_id"
-                )
+    if dg_res is not None:
+        if dg_res.get("raw_payload") is not None:
+            raw_entries.append(
+                {
+                    "source": "discogs",
+                    "source_entity_id": dg_res.get("discogs_artist_id"),
+                    "http_status": dg_res.get("raw_status"),
+                    "payload": dg_res["raw_payload"],
+                }
+            )
+        if dg_res.get("found"):
+            known_ids["discogs_artist_id"] = dg_res.get("discogs_artist_id") or known_ids.get(
+                "discogs_artist_id"
+            )
 
     if mb_id:
         lb_map = listenbrainz_popularity_batch([mb_id], "artist")
