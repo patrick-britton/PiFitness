@@ -194,21 +194,24 @@ function ContextControls({
         <>
           <button
             onClick={handlePromote}
-            className="inline-flex items-center justify-center rounded-md bg-green-100 dark:bg-green-900/30 px-4 py-2 text-sm font-medium text-green-800 dark:text-green-300 hover:bg-green-200 dark:hover:bg-green-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500"
+            disabled={Boolean(actionInProgress)}
+            className="inline-flex items-center justify-center rounded-md bg-green-100 dark:bg-green-900/30 px-4 py-2 text-sm font-medium text-green-800 dark:text-green-300 hover:bg-green-200 dark:hover:bg-green-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 disabled:opacity-50"
           >
             <Icons.ThumbUp className="mr-1" />
             Promote
           </button>
           <button
             onClick={handleSoftReject}
-            className="inline-flex items-center justify-center rounded-md bg-yellow-100 dark:bg-yellow-900/30 px-4 py-2 text-sm font-medium text-yellow-800 dark:text-yellow-300 hover:bg-yellow-200 dark:hover:bg-yellow-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-500"
+            disabled={Boolean(actionInProgress)}
+            className="inline-flex items-center justify-center rounded-md bg-yellow-100 dark:bg-yellow-900/30 px-4 py-2 text-sm font-medium text-yellow-800 dark:text-yellow-300 hover:bg-yellow-200 dark:hover:bg-yellow-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-500 disabled:opacity-50"
           >
             <Icons.ThumbDown className="mr-1" />
             Soft Reject
           </button>
           <button
             onClick={handleHardReject}
-            className="inline-flex items-center justify-center rounded-md bg-orange-100 dark:bg-orange-900/30 px-4 py-2 text-sm font-medium text-orange-800 dark:text-orange-300 hover:bg-orange-200 dark:hover:bg-orange-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+            disabled={Boolean(actionInProgress)}
+            className="inline-flex items-center justify-center rounded-md bg-orange-100 dark:bg-orange-900/30 px-4 py-2 text-sm font-medium text-orange-800 dark:text-orange-300 hover:bg-orange-200 dark:hover:bg-orange-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 disabled:opacity-50"
           >
             <Icons.Delete className="mr-1" />
             Hard Reject

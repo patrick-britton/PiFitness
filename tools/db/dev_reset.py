@@ -28,9 +28,8 @@ This is a DEV-only safety tool. It never touches PRD.
 """
 
 import os
-import subprocess
+import re
 import sys
-import tempfile
 import time
 
 # DEV-only: tools must run with APP_ENV=dev (D8). Set before config import so
@@ -44,10 +43,6 @@ import psycopg2
 from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 
 from pifitness.core.config import get_settings
-
-# Shared env-file helpers (replaces migrate.py's non-migration-specific symbols).
-sys.path.insert(0, os.path.dirname(__file__))
-import _env  # noqa: E402
 
 
 ADMIN_DB = "postgres"
@@ -145,93 +140,95 @@ def main():
     elapsed = time.perf_counter() - t0
     print(f"dev_reset: complete in {elapsed:.2f}s")
 
-def _write_dev_env_file() -> str:
-    """Write a temporary dotenv file for the DEV database connection.
-
-    Returns the path to the temp file. The caller is responsible for removing
-    it after dbmate completes.
-    """
-    s = get_settings()
-    lines = [
-        f"APP_ENV=dev",
-        f"PG_HOST={s.db_host}",
-        f"PG_DB={DEV_DB}",
-        f"PG_USER={s.db_user}",
-        f"PG_PASSWORD={s.db_password}",
-        f"PG_PORT={s.db_port}",
-        f"PGSSLMODE={s.db_sslmode}",
-    ]
-    fd, path = tempfile.mkstemp(prefix="pifitness-dev-env-", suffix=".env")
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        stream.write("\n".join(lines) + "\n")
-    os.chmod(path, 0o600)
-    return path
+def _parse_dbmate_up(sql_text: str) -> tuple[str, bool]:
+    """Return (up_sql, use_transaction) from a dbmate migration file."""
+    use_tx = True
+    up_lines: list[str] = []
+    in_up = False
+    for line in sql_text.splitlines(keepends=True):
+        stripped = line.strip()
+        if re.match(r"^--\s*migrate:up\b", stripped):
+            in_up = True
+            if "transaction:false" in stripped:
+                use_tx = False
+            continue
+        if re.match(r"^--\s*migrate:down\b", stripped):
+            break
+        if in_up:
+            up_lines.append(line)
+    if not in_up:
+        return sql_text, use_tx
+    return "".join(up_lines), use_tx
 
 
 def _replay_pending_migrations():
     """Apply pending dbmate migrations from deploy/migrations/ onto DEV.
 
     Runs after the template clone or a PRD restore so pifitness_dev converges
-    to the current migration baseline. All migrations run through dbmate
-    dynamically — none are hard-coded or skipped. If a migration fails (for
-    example, migration 001's _migration pre-check on post-INT19b DEV), dbmate
-    exits non-zero and this function propagates the failure so the operator
-    remediates in DEV before attempting test.
-
-    Migration 001 (INT-19c) runs exactly like every other migration: its up
-    pre-check requires the _migration schema. On DEV after INT-19b that schema
-    is absent, so dbmate reports failure and the reset stops. The operator must
-    remediate in DEV (or roll the migration back) before proceeding.
+    to the current migration baseline using psycopg2 directly.
     """
-    s = get_settings()
-
-    # Ensure the schema_migrations table is dbmate-compatible (dirty column)
-    # before dbmate attempts to write to it.
     dev_params = _conn_params()
+    if dev_params.get("host") not in ("localhost", "127.0.0.1"):
+        raise RuntimeError(f"Refusing to run dev_reset against non-local host: {dev_params.get('host')}")
     dev_params["dbname"] = DEV_DB
-    admin_conn = psycopg2.connect(**dev_params)
-    admin_conn.set_isolation_level(ISOLATION_LEVEL_AUTOCOMMIT)
+
+    migrations_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "deploy", "migrations")
+    )
+    sql_files = sorted(
+        f for f in os.listdir(migrations_dir)
+        if f.endswith(".sql") and re.match(r"^\d+_", f)
+    )
+
+    conn = psycopg2.connect(**dev_params)
     try:
-        cur = admin_conn.cursor()
+        conn.set_isolation_level(ISOLATION_LEVEL_AUTOCOMMIT)
+        cur = conn.cursor()
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS schema_migrations (
-                version BIGINT PRIMARY KEY,
-                dirty BOOLEAN NOT NULL DEFAULT false,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                filename TEXT,
-                checksum TEXT
+                version VARCHAR(128) PRIMARY KEY
             )
             """
         )
-        # Add dirty column if the table predates dbmate (migrate.py ledger lacked it).
-        cur.execute(
-            "ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS dirty BOOLEAN NOT NULL DEFAULT false"
-        )
+        cur.execute("SELECT version::text FROM schema_migrations")
+        applied = {row[0] for row in cur.fetchall()}
         cur.close()
-    finally:
-        admin_conn.close()
 
-    # Write the env file dbmate_guard.sh will read. This is the sole source of
-    # connection settings for dbmate; backend/.env and inherited shell env are
-    # not loaded by the guard wrapper.
-    env_file = _write_dev_env_file()
-    try:
-        guard = os.path.join(os.path.dirname(__file__), "dbmate_guard.sh")
-        result = subprocess.run(
-            ["bash", guard, "up", "--env-file", env_file],
-            check=False,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"dbmate up failed with exit code {result.returncode}; "
-                "stopping DEV reset. Remediate in DEV before attempting test."
-            )
+        applied_now = 0
+        for filename in sql_files:
+            version = filename.split("_", 1)[0]
+            if version in applied:
+                continue
+            path = os.path.join(migrations_dir, filename)
+            with open(path, "r", encoding="utf-8") as stream:
+                up_sql, use_tx = _parse_dbmate_up(stream.read())
+
+            if use_tx:
+                conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_READ_COMMITTED)
+                with conn:
+                    with conn.cursor() as mcur:
+                        if up_sql.strip():
+                            mcur.execute(up_sql)
+                        mcur.execute(
+                            "INSERT INTO schema_migrations (version) VALUES (%s)",
+                            (version,),
+                        )
+            else:
+                conn.set_isolation_level(ISOLATION_LEVEL_AUTOCOMMIT)
+                with conn.cursor() as mcur:
+                    if up_sql.strip():
+                        mcur.execute(up_sql)
+                    mcur.execute(
+                        "INSERT INTO schema_migrations (version) VALUES (%s)",
+                        (version,),
+                    )
+            print(f"  applied migration {filename}")
+            applied_now += 1
+        if applied_now == 0:
+            print("  all migrations already applied")
     finally:
-        try:
-            os.unlink(env_file)
-        except OSError:
-            pass
+        conn.close()
 
 
 if __name__ == "__main__":

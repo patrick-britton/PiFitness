@@ -118,6 +118,7 @@ import {
   ShuffleConfigBody,
   ShuffleFlagsBody,
   ShufflePreviewResponse,
+  RecommendationPreviewResponse,
   ShuffleSendRequest,
   ShuffleSendResponse,
   IsrcDupeCountResponse,
@@ -458,13 +459,22 @@ export const API = {
         `/api/music/shuffle/preview?playlist_id=${encodeURIComponent(playlistId)}`,
         { method: "POST", body: JSON.stringify(body) }
       ),
+    getRecommendationsPreview: (playlistId: string) =>
+      fetchAPI<RecommendationPreviewResponse>(
+        `/api/music/recommendations/preview?playlist_id=${encodeURIComponent(playlistId)}`
+      ),
     reconcileShuffleConfig: (playlistId: string, body: ShuffleConfigBody) =>
       fetchAPI<{ ok: boolean; message: string }>(
         `/api/music/shuffle/config?playlist_id=${encodeURIComponent(playlistId)}`,
         { method: "POST", body: JSON.stringify(body) }
       ),
     reconcileShuffleFlags: (playlistId: string, body: ShuffleFlagsBody) =>
-      fetchAPI<{ ok: boolean; message: string; targetPlaylistId?: string | null }>(
+      fetchAPI<{
+        ok: boolean;
+        message: string;
+        targetPlaylistId?: string | null;
+        recPlaylistId?: string | null;
+      }>(
         `/api/music/shuffle/flags?playlist_id=${encodeURIComponent(playlistId)}`,
         { method: "POST", body: JSON.stringify(body) }
       ),

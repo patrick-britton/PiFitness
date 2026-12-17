@@ -398,26 +398,39 @@ def record_recommendation_decision(playlist_id: str, isrc: str, was_promoted: bo
         Union[str, List[str]]: Result message from the database operation
     """
     # Record decision
-    rec_sql = """
+    ins_sql = """
+    INSERT INTO music.track_recommendation_decisions (
+        playlist_id,
+        isrc,
+        elo_track_linear,
+        elo_track_rf,
+        elo_track_neural_net,
+        elo_track_pairwise,
+        elo_track_predicted,
+        elo_artist_snap,
+        elo_genre_snap,
+        popularity_snap,
+        was_promoted,
+        model_version,
+        notes
+    )
     SELECT
         playlist_id,
         isrc,
         elo_track_linear,
-        elo_track_random_forest as elo_track_rf,
+        elo_track_random_forest,
         elo_track_neural_net,
         elo_track_pairwise,
         elo_track_predicted,
-        artist_elo as artist_elo_snap,
-        genre_elo as genre_elo_snap,
-        popularity as popularity_snap,
-        %s as was_promoted,
-        'second' as model_version,
-        NULL as notes
-        FROM music.track_recommendations
-        WHERE playlist_id = %s and isrc = %s;
+        artist_elo,
+        genre_elo,
+        popularity,
+        %s,
+        'second',
+        NULL
+    FROM music.track_recommendations
+    WHERE playlist_id = %s AND isrc = %s;
     """
-
-    ins_sql = f"""INSERT INTO music.track_recommendations {rec_sql}"""
     return qec(ins_sql, [was_promoted, playlist_id, isrc])
 
 def remove_recommendation(playlist_id: str, isrc: str) -> Union[str, List[str]]:

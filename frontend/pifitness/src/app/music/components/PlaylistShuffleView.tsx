@@ -50,7 +50,7 @@ function PlaylistRow({
       type="button"
       onClick={() => onSelect(row.playlist_id)}
       aria-pressed={selected}
-      className={`text-left rounded-lg border p-3 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+      className={`flex-1 min-w-0 text-left rounded-lg border p-3 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
         selected
           ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 dark:border-blue-400'
           : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-gray-300 dark:hover:border-gray-600'
@@ -164,13 +164,20 @@ export default function PlaylistShuffleView() {
   const [previewRows, setPreviewRows] = useState<ShufflePreviewRow[]>([]);
   const [previewTargetId, setPreviewTargetId] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewMode, setPreviewMode] = useState<'shuffle' | 'recommendations'>('shuffle');
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const recPreviewQuery = useQuery({
+    queryKey: ['music', 'recommendations', 'preview', selectedPlaylistId],
+    queryFn: () => API.music.getRecommendationsPreview(selectedPlaylistId!),
+    enabled: Boolean(selectedPlaylistId && localConfig?.makeRecs),
+  });
   const reconcileMutation = useMutation({ mutationFn: (cfg: ShuffleConfig) => API.music.reconcileShuffleConfig(selectedPlaylistId!, cfg), onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['music', 'shuffle', 'data', selectedPlaylistId] }); } });
   const flagsMutation = useMutation({
     mutationFn: (flags: ShuffleFlagsBody) => API.music.reconcileShuffleFlags(selectedPlaylistId!, flags),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['music', 'shuffle', 'data', selectedPlaylistId] });
       queryClient.invalidateQueries({ queryKey: ['music', 'shuffle', 'playlists'] });
+      queryClient.invalidateQueries({ queryKey: ['music', 'recommendations', 'preview', selectedPlaylistId] });
     },
     onError: () => {
       queryClient.invalidateQueries({ queryKey: ['music', 'shuffle', 'data', selectedPlaylistId] });
@@ -184,6 +191,7 @@ export default function PlaylistShuffleView() {
       setLocalConfig(null);
       setPreviewRows([]);
       setPreviewTargetId(null);
+      setPreviewMode('shuffle');
       setTypeFilter(DEFAULT_PLAYLIST_TYPE);
       setSuccessMessage(`${sentCount} songs sent to Spotify`);
     },
@@ -318,6 +326,7 @@ export default function PlaylistShuffleView() {
         setLocalConfig(null);
         setPreviewRows([]);
         setPreviewTargetId(null);
+        setPreviewMode('shuffle');
       }
       return next;
     });
@@ -329,6 +338,7 @@ export default function PlaylistShuffleView() {
     setLocalConfig(null);
     setPreviewRows([]);
     setPreviewTargetId(null);
+    setPreviewMode('shuffle');
   };
 
   const handleConfigChange = (field: keyof ShuffleConfig, value: number) => {
@@ -394,6 +404,20 @@ const allRows = playlistsQuery.data?.data ?? [];
   }
 
   const previewEmpty = !previewLoading && previewRows.length === 0 && !!selectedPlaylistId;
+  const visibleRows = selectedPlaylistId
+    ? rows.filter((r) => r.playlist_id === selectedPlaylistId)
+    : rows;
+  const bothShuffleAndRecs = Boolean(localConfig?.autoShuffle && localConfig?.makeRecs);
+  const effectivePreviewMode: 'shuffle' | 'recommendations' = bothShuffleAndRecs
+    ? previewMode
+    : localConfig?.makeRecs && !localConfig?.autoShuffle
+      ? 'recommendations'
+      : 'shuffle';
+  const recRows = recPreviewQuery.data?.rows ?? [];
+  const activeTargetId =
+    effectivePreviewMode === 'recommendations'
+      ? (recPreviewQuery.data?.targetPlaylistId ?? null)
+      : previewTargetId;
 
   return (
     <div className="space-y-6">
@@ -491,8 +515,14 @@ const allRows = playlistsQuery.data?.data ?? [];
       {/* Selection Grid */}
       <section aria-label="Playlist selection">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">Select a Playlist</h2>
-        <div className={`grid gap-3 ${isPortrait ? 'grid-cols-1' : 'grid-cols-2 lg:grid-cols-3'}`}>
-          {rows.map((row) => (
+        <div
+          className={
+            selectedPlaylistId
+              ? 'flex items-start gap-2'
+              : `grid gap-3 ${isPortrait ? 'grid-cols-1' : 'grid-cols-2 lg:grid-cols-3'}`
+          }
+        >
+          {visibleRows.map((row) => (
             <PlaylistRow
               key={row.playlist_id}
               row={row}
@@ -501,6 +531,17 @@ const allRows = playlistsQuery.data?.data ?? [];
               onSelect={handleSelectRow}
             />
           ))}
+          {selectedPlaylistId && (
+            <button
+              type="button"
+              onClick={() => handleSelectRow(selectedPlaylistId)}
+              aria-label="Deselect playlist"
+              title="Back to all playlists"
+              className="shrink-0 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-lg font-semibold leading-none text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              ×
+            </button>
+          )}
         </div>
       </section>
 
@@ -594,51 +635,126 @@ const allRows = playlistsQuery.data?.data ?? [];
       {/* Live Preview (FR-3/FR-4) */}
       {selectedPlaylistId && (
         <section aria-label="Shuffle preview" className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Preview</h2>
-            {previewTargetId && (<span className="text-xs font-mono text-gray-500 dark:text-gray-400">target: {previewTargetId}</span>)}
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div className="flex items-center gap-3">
+              <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Preview</h2>
+              {activeTargetId && (
+                <span className="text-xs font-mono text-gray-500 dark:text-gray-400">
+                  target: {activeTargetId}
+                </span>
+              )}
+            </div>
+            {bothShuffleAndRecs && (
+              <div className="inline-flex rounded-md border border-gray-200 dark:border-gray-700 p-0.5 bg-gray-100 dark:bg-gray-900">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('shuffle')}
+                  aria-pressed={effectivePreviewMode === 'shuffle'}
+                  className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                    effectivePreviewMode === 'shuffle'
+                      ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
+                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  Auto Shuffle
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('recommendations')}
+                  aria-pressed={effectivePreviewMode === 'recommendations'}
+                  className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                    effectivePreviewMode === 'recommendations'
+                      ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
+                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  Recommendations
+                </button>
+              </div>
+            )}
           </div>
-          {previewLoading && previewRows.length === 0 && (
-            <p className="text-gray-500 dark:text-gray-400">Computing preview…</p>
-          )}
-          {previewRows.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-gray-200 dark:border-gray-700 text-left text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                    <th className="py-2 pr-3 w-10">#</th>
-                    <th className="py-2 pr-3">Song</th>
-                    <th className="py-2 pr-3 w-20">Last Heard</th>
-                    <th className="py-2 pr-3 w-20">Rating</th>
-                    <th className="py-2 pr-3 w-20">Random</th>
-                    <th className="py-2 pr-3 w-20">Duration</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {previewRows.map((r) => {
-                    const durMax = r.durationBarMax || 1;
-                    const durPct = Math.min(100, Math.round(((r.duration_s || 0) / durMax) * 100));
-                    return (
-                      <tr key={r.isrc || r.newPosition} className="border-b border-gray-100 dark:border-gray-700/50 last:border-0">
-                        <td className="py-2 pr-3 text-gray-500 dark:text-gray-400 font-mono">{r.newPosition + 1}</td>
+          {effectivePreviewMode === 'recommendations' ? (
+            recPreviewQuery.isLoading ? (
+              <p className="text-gray-500 dark:text-gray-400">Loading recommendations…</p>
+            ) : recRows.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-gray-200 dark:border-gray-700 text-left text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                      <th className="py-2 pr-3 w-10">#</th>
+                      <th className="py-2 pr-3">Song</th>
+                      <th className="py-2 pr-3 w-28">Predicted ELO</th>
+                      <th className="py-2 pr-3 w-24">Artist ELO</th>
+                      <th className="py-2 pr-3 w-24">Popularity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recRows.map((r) => (
+                      <tr key={r.isrc || r.position} className="border-b border-gray-100 dark:border-gray-700/50 last:border-0">
+                        <td className="py-2 pr-3 text-gray-500 dark:text-gray-400 font-mono">{r.position}</td>
                         <td className="py-2 pr-3 text-gray-900 dark:text-white font-medium">{r.trackArtist || '—'}</td>
-                        <td className="py-2 pr-3"><ProgressBar value={r.recency_pct} color="bg-emerald-500 dark:bg-emerald-400" /></td>
-                        <td className="py-2 pr-3"><ProgressBar value={r.ratings_pct} color="bg-blue-500 dark:bg-blue-400" /></td>
-                        <td className="py-2 pr-3"><ProgressBar value={r.random_pct} color="bg-purple-500 dark:bg-purple-400" /></td>
-                        <td className="py-2 pr-3">
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1"><ProgressBar value={durPct / 100} color="bg-amber-500 dark:bg-amber-400" /></div>
-                            <span className="text-xs text-gray-500 dark:text-gray-400 font-mono w-10 text-right">{formatDuration(r.duration_s || 0)}</span>
-                          </div>
+                        <td className="py-2 pr-3 text-gray-700 dark:text-gray-300 font-mono">
+                          {r.predictedElo != null ? Math.round(r.predictedElo) : '—'}
+                        </td>
+                        <td className="py-2 pr-3 text-gray-700 dark:text-gray-300 font-mono">
+                          {r.artistElo != null ? Math.round(r.artistElo) : '—'}
+                        </td>
+                        <td className="py-2 pr-3 text-gray-700 dark:text-gray-300 font-mono">
+                          {r.popularity != null ? r.popularity : '—'}
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-gray-500 dark:text-gray-400">No recommendations generated yet for this playlist</p>
+            )
+          ) : (
+            <>
+              {previewLoading && previewRows.length === 0 && (
+                <p className="text-gray-500 dark:text-gray-400">Computing preview…</p>
+              )}
+              {previewRows.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-gray-200 dark:border-gray-700 text-left text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                        <th className="py-2 pr-3 w-10">#</th>
+                        <th className="py-2 pr-3">Song</th>
+                        <th className="py-2 pr-3 w-20">Last Heard</th>
+                        <th className="py-2 pr-3 w-20">Rating</th>
+                        <th className="py-2 pr-3 w-20">Random</th>
+                        <th className="py-2 pr-3 w-20">Duration</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {previewRows.map((r) => {
+                        const durMax = r.durationBarMax || 1;
+                        const durPct = Math.min(100, Math.round(((r.duration_s || 0) / durMax) * 100));
+                        return (
+                          <tr key={r.isrc || r.newPosition} className="border-b border-gray-100 dark:border-gray-700/50 last:border-0">
+                            <td className="py-2 pr-3 text-gray-500 dark:text-gray-400 font-mono">{r.newPosition + 1}</td>
+                            <td className="py-2 pr-3 text-gray-900 dark:text-white font-medium">{r.trackArtist || '—'}</td>
+                            <td className="py-2 pr-3"><ProgressBar value={r.recency_pct} color="bg-emerald-500 dark:bg-emerald-400" /></td>
+                            <td className="py-2 pr-3"><ProgressBar value={r.ratings_pct} color="bg-blue-500 dark:bg-blue-400" /></td>
+                            <td className="py-2 pr-3"><ProgressBar value={r.random_pct} color="bg-purple-500 dark:bg-purple-400" /></td>
+                            <td className="py-2 pr-3">
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1"><ProgressBar value={durPct / 100} color="bg-amber-500 dark:bg-amber-400" /></div>
+                                <span className="text-xs text-gray-500 dark:text-gray-400 font-mono w-10 text-right">{formatDuration(r.duration_s || 0)}</span>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {previewEmpty && <p className="text-gray-500 dark:text-gray-400">No Songs found on this playlist</p>}
+            </>
           )}
-          {previewEmpty && <p className="text-gray-500 dark:text-gray-400">No Songs found on this playlist</p>}
         </section>
       )}
     </div>
