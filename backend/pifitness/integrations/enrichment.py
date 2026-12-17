@@ -17,6 +17,7 @@ from pifitness.integrations._common import load_api_credentials
 from pifitness.integrations.enrichment_client import (
     listenbrainz_popularity_batch,
     listenbrainz_similar_artists,
+    listenbrainz_similar_tracks,
     musicbrainz_artist,
     musicbrainz_track,
     request_json,
@@ -394,6 +395,7 @@ def enrich_track(track: dict, ids: dict, dynamic_only: bool = False) -> dict:
     """Fetch track metadata/popularity across enabled sources and return a uniform envelope."""
     known_ids = dict(ids or {})
     tags: list[dict[str, Any]] = []
+    similar_tracks: list[dict[str, Any]] = []
     stats: list[dict[str, Any]] = []
     raw_entries: list[dict[str, Any]] = []
 
@@ -542,6 +544,8 @@ def enrich_track(track: dict, ids: dict, dynamic_only: bool = False) -> dict:
                     "payload": lb_item.get("raw"),
                 }
             )
+        if not dynamic_only:
+            similar_tracks.extend(listenbrainz_similar_tracks(mb_id))
 
     return {
         "entity_type": "track",
@@ -558,7 +562,7 @@ def enrich_track(track: dict, ids: dict, dynamic_only: bool = False) -> dict:
             "match_confidence": match_confidence or None,
         },
         "tags": tags,
-        "similar_tracks": [],
+        "similar_tracks": similar_tracks,
         "stats": stats,
         "raw": raw_entries,
     }

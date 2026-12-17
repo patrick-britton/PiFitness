@@ -49,6 +49,7 @@ import request_form
 import uat_launcher
 
 HTML_PATH = WORKFLOW_DIR / "dev_hub.html"
+GATE_STATE_FILE = REPO_ROOT / ".features" / "devhub_gate.json"
 DESCRIPTIONS_DIR = REPO_ROOT / ".features" / "descriptions"
 DESIGNS_ACTIVE_DIR = REPO_ROOT / ".features" / "designs_active"
 ARCHIVE_DIR = REPO_ROOT / "zz_feature_archive"
@@ -89,6 +90,33 @@ def try_start_action(action: str) -> tuple[bool, str | None]:
         return True, None
 
 
+def _persist_gate_file(pending: bool, run_dir: str | None) -> None:
+    """Persist or clear the active manual_gate run directory on disk."""
+    try:
+        if pending and run_dir:
+            GATE_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            GATE_STATE_FILE.write_text(
+                json.dumps({"gate_run_dir": run_dir, "updated_at": time.time()}),
+                encoding="utf-8",
+            )
+        elif not pending and GATE_STATE_FILE.exists():
+            GATE_STATE_FILE.unlink()
+    except Exception:
+        pass
+
+
+def _load_persisted_gate_run_dir() -> str | None:
+    """Load persisted manual_gate run directory if one exists."""
+    try:
+        if GATE_STATE_FILE.is_file():
+            data = json.loads(GATE_STATE_FILE.read_text(encoding="utf-8"))
+            val = data.get("gate_run_dir")
+            return str(val).strip() if val else None
+    except Exception:
+        pass
+    return None
+
+
 def finish_action_state() -> None:
     """Release the server-side action lock."""
     with ACTION_LOCK:
@@ -100,6 +128,7 @@ def finish_action_state() -> None:
             "gate_run_dir": None,
             "cancelled": False,
         })
+    _persist_gate_file(False, None)
 
 
 def get_action_status() -> dict:
@@ -114,6 +143,8 @@ def set_gate_state(pending: bool, run_dir: str | None = None) -> None:
         ACTIVE_ACTION_STATE["gate_pending"] = pending
         if run_dir is not None:
             ACTIVE_ACTION_STATE["gate_run_dir"] = run_dir
+        effective_dir = ACTIVE_ACTION_STATE.get("gate_run_dir")
+    _persist_gate_file(pending, effective_dir)
 
 
 def cancel_active_action() -> dict:
@@ -144,7 +175,7 @@ def deliver_gate_decision(answer: str) -> tuple[bool, str | None, str | None]:
         return False, None, f"Invalid gate answer: {answer!r}"
 
     status = get_action_status()
-    run_dir = status.get("gate_run_dir")
+    run_dir = status.get("gate_run_dir") or _load_persisted_gate_run_dir()
     ssh_err = None
 
     if run_dir:
