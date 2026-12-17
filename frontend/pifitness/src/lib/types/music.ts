@@ -387,6 +387,25 @@ export interface ShufflePreviewResponse {
   count: number;
 }
 
+/** One persisted recommendation preview row (GET /api/music/recommendations/preview). */
+export interface RecommendationPreviewRow {
+  position: number;
+  trackName: string;
+  artistName: string;
+  trackArtist: string;
+  isrc: string;
+  predictedElo: number | null;
+  artistElo: number | null;
+  popularity: number | null;
+}
+
+/** Response for GET /api/music/recommendations/preview. */
+export interface RecommendationPreviewResponse {
+  rows: RecommendationPreviewRow[];
+  count: number;
+  targetPlaylistId: string | null;
+}
+
 /** Request body for POST /api/music/shuffle/send (FR-5/FR-6). */
 export interface ShuffleSendRequest {
   playlistId: string;

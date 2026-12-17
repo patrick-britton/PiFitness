@@ -233,6 +233,31 @@ def ensure_playlist_relationships(client):
     return client
 
 
+def _create_child_playlist(
+    client,
+    parent_id: str,
+    child_name: str,
+    desc: str,
+    child_type: str,
+):
+    """Create a child Spotify playlist and record it in config and relationships."""
+    client, new_id = gen_playlist(client, child_name, desc)
+    qec(
+        "INSERT INTO music.playlist_config "
+        "(playlist_id, playlist_name, playlist_description, track_count) "
+        "VALUES (%s, %s, %s, 0) "
+        "ON CONFLICT (playlist_id) DO NOTHING",
+        (new_id, child_name, desc),
+    )
+    qec(
+        "INSERT INTO music.playlist_relationships "
+        "(parent_playlist_id, child_playlist_id, child_playlist_type) "
+        "VALUES (%s, %s, %s)",
+        (parent_id, new_id, child_type),
+    )
+    return client, new_id
+
+
 def reconcile_shuffle_flags(
     playlist_id: str,
     auto_shuffle: bool,
@@ -241,7 +266,7 @@ def reconcile_shuffle_flags(
     seeds_only: bool,
     client=None,
 ):
-    """Persist boolean playlist flags and reconcile the shuffle child relationship.
+    """Persist boolean playlist flags and reconcile shuffle/recommendation children.
 
     Enforces mutual exclusivity between ``auto_shuffle`` and ``manual_shuffle``:
     - If both are True, raises ``ValueError``.
@@ -252,6 +277,10 @@ def reconcile_shuffle_flags(
       - If no shuffle child exists, creates ``"<playlist_name> (a)"`` on Spotify
         via ``gen_playlist``, records it in ``music.playlist_config``, and
         inserts the relationship row.
+    - When enabling ``make_recs``:
+      - If no ``'recommendation'`` child exists in ``music.playlist_relationships``,
+        creates ``"<playlist_name> (r)"`` on Spotify, records it in
+        ``music.playlist_config``, and inserts the relationship row.
     Returns the resolved shuffle child ``playlist_id`` if one exists, else None.
     """
     if auto_shuffle and manual_shuffle:
@@ -272,48 +301,63 @@ def reconcile_shuffle_flags(
         (playlist_id,),
     )
 
+    parent_name = None
+
+    def _get_parent_name() -> str:
+        nonlocal parent_name
+        if parent_name is not None:
+            return parent_name
+        rows = sql_to_dict(
+            "SELECT playlist_name FROM music.playlist_config WHERE playlist_id = %s",
+            (playlist_id,),
+        )
+        if not rows:
+            raise ValueError(f"Playlist {playlist_id} not found in music.playlist_config")
+        parent_name = rows[0]["playlist_name"]
+        return parent_name
+
     if not (auto_shuffle or manual_shuffle):
-        return existing[0]["child_playlist_id"] if existing else None
-
-    target_type = "auto" if auto_shuffle else "manual"
-
-    if existing:
-        child_id = existing[0]["child_playlist_id"]
+        shuffle_child_id = existing[0]["child_playlist_id"] if existing else None
+    elif existing:
+        shuffle_child_id = existing[0]["child_playlist_id"]
+        target_type = "auto" if auto_shuffle else "manual"
         if existing[0]["child_playlist_type"] != target_type:
             qec(
                 "UPDATE music.playlist_relationships "
                 "SET child_playlist_type = %s "
                 "WHERE parent_playlist_id = %s AND child_playlist_id = %s",
-                (target_type, playlist_id, child_id),
+                (target_type, playlist_id, shuffle_child_id),
             )
-        return child_id
+    else:
+        target_type = "auto" if auto_shuffle else "manual"
+        name = _get_parent_name()
+        client, shuffle_child_id = _create_child_playlist(
+            client,
+            playlist_id,
+            f"{name} (a)",
+            f"Auto-shuffled copy of {name}.",
+            target_type,
+        )
 
-    rows = sql_to_dict(
-        "SELECT playlist_name FROM music.playlist_config WHERE playlist_id = %s",
-        (playlist_id,),
-    )
-    if not rows:
-        raise ValueError(f"Playlist {playlist_id} not found in music.playlist_config")
+    if make_recs:
+        rec_existing = sql_to_dict(
+            "SELECT child_playlist_id "
+            "FROM music.playlist_relationships "
+            "WHERE parent_playlist_id = %s "
+            "AND child_playlist_type = 'recommendation'",
+            (playlist_id,),
+        )
+        if not rec_existing:
+            name = _get_parent_name()
+            client, _ = _create_child_playlist(
+                client,
+                playlist_id,
+                f"{name} (r)",
+                f"Auto-Recommendations for {name}.",
+                "recommendation",
+            )
 
-    parent_name = rows[0]["playlist_name"]
-    child_name = f"{parent_name} (a)"
-    desc = f"Auto-shuffled copy of {parent_name}."
-    client, new_id = gen_playlist(client, child_name, desc)
-
-    qec(
-        "INSERT INTO music.playlist_config "
-        "(playlist_id, playlist_name, playlist_description, track_count) "
-        "VALUES (%s, %s, %s, 0) "
-        "ON CONFLICT (playlist_id) DO NOTHING",
-        (new_id, child_name, desc),
-    )
-    qec(
-        "INSERT INTO music.playlist_relationships "
-        "(parent_playlist_id, child_playlist_id, child_playlist_type) "
-        "VALUES (%s, %s, %s)",
-        (playlist_id, new_id, target_type),
-    )
-    return new_id
+    return shuffle_child_id
 
 
 def gen_playlist(client, name, description):
@@ -821,24 +865,39 @@ def add_isrc_to_local(id, isrc):
 
 def record_recommendation_decision(id, isrc, was_promoted):
     # Record decision
-    rec_sql = f"""SELECT
-    playlist_id,
-    isrc,
-    elo_track_linear,
-    elo_track_random_forest as elo_track_rf,
-    elo_track_neural_net,
-    elo_track_pairwise,
-    elo_track_predicted,
-    artist_elo as artist_elo_snap,
-    genre_elo as genre_elo_snap,
-    popularity as popularity_snap,
-    %s as was_promoted,
-    'second' as model_version,
-    NULL as notes
+    ins_sql = """
+    INSERT INTO music.track_recommendation_decisions (
+        playlist_id,
+        isrc,
+        elo_track_linear,
+        elo_track_rf,
+        elo_track_neural_net,
+        elo_track_pairwise,
+        elo_track_predicted,
+        elo_artist_snap,
+        elo_genre_snap,
+        popularity_snap,
+        was_promoted,
+        model_version,
+        notes
+    )
+    SELECT
+        playlist_id,
+        isrc,
+        elo_track_linear,
+        elo_track_random_forest,
+        elo_track_neural_net,
+        elo_track_pairwise,
+        elo_track_predicted,
+        artist_elo,
+        genre_elo,
+        popularity,
+        %s,
+        'second',
+        NULL
     FROM music.track_recommendations
-    WHERE playlist_id = %s and isrc = %s ;"""
-
-    ins_sql = f"""INSERT INTO music.track_recommendations {rec_sql}"""
+    WHERE playlist_id = %s AND isrc = %s;
+    """
     qec(ins_sql, [was_promoted, id, isrc])
 
     return

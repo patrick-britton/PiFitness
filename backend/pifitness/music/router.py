@@ -999,6 +999,72 @@ async def shuffle_preview(
     return {"rows": rows, "count": len(rows)}
 
 
+@router.get("/recommendations/preview")
+async def recommendations_preview(playlist_id: str):
+    """
+    Return the current persisted track recommendations for ``playlist_id``.
+
+    Ordered by ``elo_track_predicted DESC NULLS LAST, popularity DESC NULLS LAST``
+    (limit 50), along with the ``recommendation`` child ``targetPlaylistId``.
+    """
+    try:
+        rec_rel = sql_to_dict(
+            "SELECT child_playlist_id FROM music.playlist_relationships "
+            "WHERE parent_playlist_id = %s AND child_playlist_type = 'recommendation' "
+            "LIMIT 1",
+            (playlist_id,),
+        )
+        target_playlist_id = rec_rel[0]["child_playlist_id"] if rec_rel else None
+
+        recs = sql_to_dict(
+            """
+            SELECT
+                tr.isrc,
+                tr.track_name_clean,
+                COALESCE(a.artist_name, '') AS artist_name,
+                tr.artist_elo,
+                tr.popularity,
+                tr.elo_track_linear,
+                tr.elo_track_predicted
+            FROM music.track_recommendations tr
+            LEFT JOIN music.all_artists a ON a.artist_id = tr.artist_id
+            WHERE tr.playlist_id = %s
+            ORDER BY tr.elo_track_predicted DESC NULLS LAST,
+                     tr.popularity DESC NULLS LAST
+            LIMIT 50
+            """,
+            (playlist_id,),
+        ) or []
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to fetch recommendations preview: {str(e)}",
+        )
+
+    rows = [
+        {
+            "position": idx + 1,
+            "trackName": r.get("track_name_clean") or "",
+            "artistName": r.get("artist_name") or "",
+            "trackArtist": (
+                f"{r.get('track_name_clean') or ''} - {r.get('artist_name')}"
+                if r.get("artist_name")
+                else (r.get("track_name_clean") or "")
+            ),
+            "isrc": r.get("isrc") or "",
+            "predictedElo": r.get("elo_track_predicted"),
+            "artistElo": r.get("artist_elo"),
+            "popularity": r.get("popularity"),
+        }
+        for idx, r in enumerate(recs)
+    ]
+    return {
+        "rows": rows,
+        "count": len(rows),
+        "targetPlaylistId": target_playlist_id,
+    }
+
+
 @router.post("/shuffle/config")
 async def shuffle_config(
     body: ShuffleConfigBody,
@@ -1058,10 +1124,18 @@ async def shuffle_flags(
             make_recs=body.makeRecs,
             seeds_only=body.seedsOnly,
         )
+        rec_rows = sql_to_dict(
+            "SELECT child_playlist_id FROM music.playlist_relationships "
+            "WHERE parent_playlist_id = %s AND child_playlist_type = 'recommendation' "
+            "LIMIT 1",
+            (playlist_id,),
+        )
+        rec_playlist_id = rec_rows[0]["child_playlist_id"] if rec_rows else None
         return {
             "ok": True,
             "message": "Playlist flags updated",
             "targetPlaylistId": target_playlist_id,
+            "recPlaylistId": rec_playlist_id,
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

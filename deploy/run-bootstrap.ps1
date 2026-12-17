@@ -42,7 +42,7 @@ $launcherCmd = "bash $RemoteLauncher"
 if ($Environment) {
     $launcherCmd += " --environment $Environment"
 }
-ssh -tt "$target" "$launcherCmd"
+ssh -tt -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes "$target" "$launcherCmd"
 $sessionExitCode = $LASTEXITCODE
 
 Write-Host "`n=== Bootstrap Session Finished (Exit Code: $sessionExitCode) ===" -ForegroundColor Cyan

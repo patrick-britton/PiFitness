@@ -533,3 +533,29 @@ def run_health_checks():
     tmp.replace(status_file)
 
     return overall, checks
+
+
+def nightly_recommendations(single_cap: int = 100, batch_cap: int = 500):
+    """Run nightly music enrichment followed by recommendation generation."""
+    from pifitness.music.enrichment_job import run_nightly_enrichment
+    from pifitness.music.recommender import refresh_all_recommendations
+
+    st = start_timer()
+    log_app_event(cat="Recommendations", desc="Starting nightly enrichment and recommendations")
+    try:
+        enrich_result = run_nightly_enrichment(single_cap=single_cap, batch_cap=batch_cap)
+        rec_result = refresh_all_recommendations()
+        log_app_event(
+            cat="Recommendations",
+            desc=f"Nightly recommendations complete: enriched={enrich_result}, recs={rec_result}",
+            exec_time=elapsed_ms(st),
+        )
+        return {"enrichment": enrich_result, "recommendations": rec_result}
+    except Exception as e:
+        log_app_event(
+            cat="Recommendations",
+            desc="Nightly recommendations failed",
+            err=e,
+            exec_time=elapsed_ms(st),
+        )
+        raise
