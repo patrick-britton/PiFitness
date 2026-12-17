@@ -14,7 +14,7 @@ from pifitness.core.utils import get_sync_dates, get_last_date
 from pifitness.core.logging import start_timer, log_app_event, elapsed_ms
 from pifitness.worker.json_extractors import validate_playlist_payload
 
-def ultimate_task_executioner(force_task_name=None, force_task_id=None):
+def ultimate_task_executioner(force_task_name=None, force_task_id=None, aid=None):
     """
     Enhanced task execution engine with improved security, error handling, and modular design.
     Maintains exact compatibility with legacy system while addressing critical issues.
@@ -156,7 +156,10 @@ def ultimate_task_executioner(force_task_name=None, force_task_id=None):
                         print(f"Failed client initialization for task #{task_id}: {task_name}")
                         continue
 
-                task_fail, client_dict = extract_load_flatten(client_dict, task_dict)
+                if aid is not None:
+                    task_fail, client_dict = extract_load_flatten(client_dict, task_dict, aid=aid)
+                else:
+                    task_fail, client_dict = extract_load_flatten(client_dict, task_dict)
                 if task_fail:
                     # Detailed message surfaced by the helper for the extract/
                     # load/SPROC paths; the single
@@ -223,7 +226,7 @@ def ultimate_task_executioner(force_task_name=None, force_task_id=None):
         'status': 'complete'
     }
 
-def extract_load_flatten(cd, td):
+def extract_load_flatten(cd, td, aid=None):
     """
     Enhanced ETL pipeline with improved error handling and validation.
 
@@ -287,7 +290,10 @@ def extract_load_flatten(cd, td):
     t0 = start_timer()
 
     try:
-        json_data = local_function(client=cd.get('client'), td=td)
+        if aid is not None:
+            json_data = local_function(client=cd.get('client'), td=td, aid=aid)
+        else:
+            json_data = local_function(client=cd.get('client'), td=td)
         if json_data:
             log_app_event(cat=f"Task #{td.get('task_id')}: {td.get('task_name')}",
                           desc=f"Valid Extraction",

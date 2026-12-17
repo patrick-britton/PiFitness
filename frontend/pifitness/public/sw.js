@@ -55,16 +55,21 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Skip Next.js App Router RSC / prefetch payloads so client navigation stays fresh
+  if (request.headers.get('RSC') === '1' || url.searchParams.has('_rsc')) {
+    return;
+  }
+
   // HTML navigation requests: network-first with cache fallback
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          if (response.ok && response.type === 'basic') {
             const responseClone = response.clone();
             caches.open(CACHE_NAME).then((cache) => {
-              cache.put(request, responseClone);
-            });
+              return cache.put(request, responseClone);
+            }).catch(() => {});
           }
           return response;
         })
@@ -88,20 +93,20 @@ self.addEventListener('fetch', (event) => {
       if (cachedResponse) {
         // Fetch update in background for next time
         fetch(request).then((networkResponse) => {
-          if (networkResponse && networkResponse.ok) {
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, networkResponse));
+          if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, networkResponse)).catch(() => {});
           }
         }).catch(() => {});
         return cachedResponse;
       }
 
       return fetch(request).then((networkResponse) => {
-        if (networkResponse && networkResponse.ok) {
+        if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
           const responseClone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone)).catch(() => {});
         }
         return networkResponse;
-      });
+      }).catch(() => Response.error());
     })
   );
 });

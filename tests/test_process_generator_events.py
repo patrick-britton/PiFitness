@@ -69,6 +69,51 @@ def test_process_generator_yields_step_without_name_error(monkeypatch):
         gen.close()
 
 
+@pytest.mark.unit
+def test_process_generator_passes_aid_for_undownloaded_newest_activity(monkeypatch):
+    """sync_details receives aid=<resolved_id> when the newest run is not downloaded yet."""
+    calls = []
+
+    def fake_ute(**kwargs):
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(router_module, "ultimate_task_executioner", fake_ute)
+    monkeypatch.setattr(router_module, "_resolve_activity_id", lambda _t: 25425218149)
+    monkeypatch.setattr(router_module, "get_activity_by_id", lambda aid: {"activity_id": aid, "is_downloaded": False})
+    monkeypatch.setattr(router_module, "one_sql_result", lambda *a, **kw: 5004.7)
+
+    req = ProcessActivityRequest(mode="last_run", music="no_music")
+    gen = router_module.process_generator(req)
+    try:
+        # Advance through sync_activities (2 events) and sync_details (2 events)
+        for _ in range(4):
+            next(gen)
+    finally:
+        gen.close()
+
+    assert len(calls) >= 2
+    assert calls[0] == {"force_task_id": 4}
+    assert calls[1] == {"force_task_id": 19, "aid": 25425218149}
+
+
+@pytest.mark.unit
+def test_run_postprocess_task_passes_aid_for_undownloaded_activity(monkeypatch):
+    """_run_postprocess_task passes aid=activity_id to Task 19 when not downloaded."""
+    ute_calls = []
+    post_calls = []
+
+    monkeypatch.setattr(router_module, "get_activity_by_id", lambda aid: {"activity_id": aid, "is_downloaded": False})
+    monkeypatch.setattr(router_module, "ultimate_task_executioner", lambda **kw: ute_calls.append(kw))
+    monkeypatch.setattr(router_module, "activity_post_processing", lambda **kw: post_calls.append(kw))
+
+    router_module._run_postprocess_task(25425218149)
+
+    assert ute_calls == [{"force_task_id": 19, "aid": 25425218149}]
+    assert post_calls == [{"manual_list": [25425218149]}]
+
+
+
 
 
 
