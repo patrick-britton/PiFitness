@@ -1,0 +1,46 @@
+# Progress Log - feat-recent-activity-unified-compare (append-only)
+
+- 2026-12-21 execute: plan approved by invocation
+- 2026-12-21 T01 start: verify='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -c "import pathlib,sys; s=pathlib.Path(\'deploy/migrations/20261221000000_create_activity_comparison_cache.sql\').read_text(); sys.exit(0 if \'COMMENT ON\' in s and \'CREATE TABLE\' in s else 1)"'
+- 2026-12-21 T01 done: exit=0 cmd='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -c "import pathlib,sys; s=pathlib.Path(\'deploy/migrations/20261221000000_create_activity_comparison_cache.sql\').read_text(); sys.exit(0 if \'COMMENT ON\' in s and \'CREATE TABLE\' in s else 1)"' tail=''
+- 2026-12-21 execute: T01 complete, 2 points; stopped: budget used
+- 2026-12-21 T02 start: verify='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/queries.py'
+- 2026-12-21 T02 done: exit=0 cmd='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/queries.py' tail=''
+- 2026-12-21 execute: T02 complete, 3 points; stopped: budget used
+- 2026-12-21 T03 start: verify='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/smoothing.py'
+- 2026-12-21 T03 done: exit=0 cmd='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/smoothing.py' tail=''
+- 2026-12-21 execute: T03 complete, 2 points; stopped: budget used
+- 2026-12-21 T04 start: verify='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/schemas.py'
+- 2026-12-21 T04 done: exit=0 cmd='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/schemas.py' tail=''
+- 2026-12-21 execute: T04 complete, 2 points; stopped: budget used
+- 2026-12-21 T05 start: verify='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/router.py'
+- 2026-12-21 T05 done: exit=0 cmd='C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/router.py' tail=''
+- 2026-12-21 execute: T05 complete, 3 points; stopped: budget used
+- 2026-12-21 T06 start: verify='npx tsc --noEmit -p frontend/pifitness/tsconfig.json'
+- 2026-12-21 T06 done: exit=1 cmd='npx tsc --noEmit -p frontend/pifitness/tsconfig.json' tail='\n\x1b[41m                                                                               \x1b[0m\n\x1b[41m\x1b[37m                This is not the tsc command you are looking for                \x1b[0m\n\x1b[41m                                                                               \x1b[0m\n\nTo get access to the TypeScript compiler, \x1b[34mtsc\x1b[0m, from the command line either:\n\n- Use \x1b[1mnpm install typescript\x1b[0m to first add TypeScript to your project \x1b[1mbefore\x1b[0m using npx\n- Use \x1b[1myarn\x1b[0m to avoid accidentally running code from un-installed packages\nnpm notice\nnpm notice New minor version of npm available! 11.11.0 -> 11.21.3\nnpm notice Changelog: https://github.com/npm/cli/releases/tag/v11.21.3\nnpm notice To update run: npm install -g npm@11.21.3\nnpm notice'
+- 2026-12-21 T06 blocked: Verify uses 'npx tsc' from repo root instead of local tsc.cmd (code passes local tsc.cmd)
+- 2026-12-21 T06 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-21 T06 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-21 execute: T06 complete, 2 points; stopped: budget used
+- 2026-12-21 T07 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-21 T07 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-21 execute: T07 complete, 3 points; stopped: budget used
+- 2026-12-21 T08 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-21 T08 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-21 execute: T08 complete, 3 points; stopped: budget used
+- 2026-12-21 T09 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-21 T09 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-21 execute: T09 complete, 3 points; stopped: budget used
+- 2026-12-21 T10 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-21 T10 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-21 T11 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-21 T11 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-21 execute: T10, T11 complete, 6 points; stopped: all tasks complete
+- 2026-12-21 uat import: 13 ticked, 0 unticked
+- 2026-12-21 bug BUG-1 recorded: Scorecard bar axis scaling, remove elevation gain, and square inner bar ends
+- 2026-12-21 bug BUG-2 recorded: Sleep/awake h:mm format and recovery/load delta polarity
+- 2026-12-21 bug BUG-3 recorded: Segment diverging bar axis scaling
+- 2026-12-21 bug BUG-1 open -> in-review
+- 2026-12-21 bug BUG-2 open -> in-review
+- 2026-12-21 bug BUG-3 open -> in-review
+- 2026-12-21 polish: 3 bugs -> in-review (BUG-1, BUG-2, BUG-3); 0 blocked; 0 awaiting UAT

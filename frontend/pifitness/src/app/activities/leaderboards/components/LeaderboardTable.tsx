@@ -15,6 +15,7 @@ import { inRange } from '@/lib/effort-buckets';
 import LeaderboardVisuals from './LeaderboardVisuals';
 import EffortLollipop from './EffortLollipop';
 import { deltaOf, deltaGeometry } from '@/lib/bar-geometry';
+import { DIRECTION_COLORS } from '@/lib/comparison-metrics';
 
 /**
  * LeaderboardTable (009-002, T07).
@@ -97,7 +98,6 @@ export function resolveDefaultRacers(efforts: LeaderboardEffort[], opts: Set<Rac
 const METRIC_SETS: Record<LeaderboardType, MetricColumn[]> = {
   Basic: [
     { key: 'pace', label: 'Pace', getValue: (e) => e.elapsed_duration_s, format: (e) => e.pace_str ?? '—', colorVar: CHART_COLORS[0] },
-    { key: 'gap', label: 'Gap', getValue: (e) => e.gap_s, format: (e) => `${e.gap_s}s`, colorVar: CHART_COLORS[1] },
     { key: 'avg_hr', label: 'Avg HR', getValue: (e) => e.avg_hr, format: (e) => (e.avg_hr != null ? `${e.avg_hr}` : '—'), colorVar: CHART_COLORS[2] },
     { key: 'weight', label: 'Weight', getValue: (e) => e.weight_lb, format: (e) => (e.weight_lb != null ? `${e.weight_lb} lb` : '—'), colorVar: CHART_COLORS[3] },
   ],
@@ -130,6 +130,20 @@ const METRIC_SETS: Record<LeaderboardType, MetricColumn[]> = {
 
 const RANGE_OPTIONS: LeaderboardRange[] = ['All Time', 'Last 365', 'Current Cycle', 'Most Recent'];
 const TYPE_OPTIONS: LeaderboardType[] = ['Basic', 'Fitness', 'Advanced', 'Environment', 'Preparedness'];
+const RANGE_RANK_LABEL: Record<LeaderboardRange, string> = {
+  'All Time': 'All-time rank',
+  'Last 365': 'Last 365 rank',
+  'Current Cycle': 'Cycle rank',
+  'Most Recent': 'Recency rank',
+};
+
+function deltaDirectionColor(delta: number | null, lowerIsBetter = true): string {
+  if (delta == null || Math.abs(delta) < 1e-9) return DIRECTION_COLORS.neutral;
+  if (lowerIsBetter) {
+    return delta < 0 ? DIRECTION_COLORS.better : DIRECTION_COLORS.worse;
+  }
+  return delta > 0 ? DIRECTION_COLORS.better : DIRECTION_COLORS.worse;
+}
 
 /** Signed-seconds delta label, e.g. "+12s" / "-80s" / "0s" (AC-9). */
 function formatDeltaS(delta: number): string {
@@ -521,7 +535,7 @@ export default function LeaderboardTable({ segmentId, segmentName, embedded = fa
             <thead>
               <tr className="border-b border-gray-200 dark:border-gray-700 text-left text-xs font-medium text-gray-500 dark:text-gray-400">
                 {canSelect && <th className="px-3 py-2 w-8" aria-label="Select" />}
-                <th className="px-3 py-2">Rank</th>
+                <th className="px-3 py-2">{RANGE_RANK_LABEL[range]}</th>
                 <th className="px-3 py-2">Date</th>
                 <th className="px-3 py-2">Gap</th>
                 {metrics.map((m) => (<th key={m.key} className="px-3 py-2">{m.label}</th>))}
@@ -539,7 +553,7 @@ export default function LeaderboardTable({ segmentId, segmentName, embedded = fa
                     <td className="px-3 py-2 font-medium text-gray-900 dark:text-white">{(effort[rankCol] as number | null) ?? '—'}</td>
                     <td className="px-3 py-2 text-gray-600 dark:text-gray-300">{formatDate(effort.start_time_utc)}</td>
                     <td className="px-3 py-2 min-w-[110px]">
-                      <DeltaBar delta={gapDelta} maxAbs={gapMaxAbs} label={gapDelta != null ? formatDeltaS(gapDelta) : '—'} color="rgb(var(--chart-2))" />
+                      <DeltaBar delta={gapDelta} maxAbs={gapMaxAbs} label={gapDelta != null ? formatDeltaS(gapDelta) : '—'} color={deltaDirectionColor(gapDelta, true)} />
                     </td>
                     {metrics.map((m) => {
                       const d = baseline ? deltaOf(m.getValue(effort), m.getValue(baseline)) : null;
@@ -574,11 +588,11 @@ export default function LeaderboardTable({ segmentId, segmentName, embedded = fa
                   {canSelect && (
                     <input type="checkbox" checked={isSel} onChange={() => toggleSelect(effort.activity_id)} aria-label={`Select effort ${effort.activity_id}`} className="accent-blue-600" />
                   )}
-                  <span className="text-sm font-medium text-gray-900 dark:text-white">Rank {(effort[rankCol] as number | null) ?? '—'}</span>
+                  <span className="text-sm font-medium text-gray-900 dark:text-white">{RANGE_RANK_LABEL[range]} {(effort[rankCol] as number | null) ?? '—'}</span>
                   <span className="text-xs text-gray-500 dark:text-gray-400">{formatDate(effort.start_time_utc)}</span>
                 </div>
                 <div className="mt-1">
-                  <DeltaBar delta={gapDelta} maxAbs={gapMaxAbs} label={gapDelta != null ? `Gap ${formatDeltaS(gapDelta)}` : 'Gap —'} color="rgb(var(--chart-2))" />
+                  <DeltaBar delta={gapDelta} maxAbs={gapMaxAbs} label={gapDelta != null ? `Gap ${formatDeltaS(gapDelta)}` : 'Gap —'} color={deltaDirectionColor(gapDelta, true)} />
                 </div>
                 <div className="mt-2 space-y-1.5">
                   {metrics.map((m) => {

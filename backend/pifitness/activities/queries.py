@@ -1443,6 +1443,489 @@ def get_courses_page(
     }
 
 
+_METERS_PER_MILE = 1609.344
+_CACHE_SERIES_POINTS = 150
+
+
+def _compute_mile_splits_from_distance(activity_id: int) -> List[Dict[str, Any]]:
+    """Compute per-mile splits from activities.activity_details_distance."""
+    sql = """
+        WITH pts AS (
+            SELECT
+                distance_m,
+                elapsed_duration_ms,
+                heartrate_bpm,
+                FLOOR(distance_m / %s)::int + 1 AS mile_index
+            FROM activities.activity_details_distance
+            WHERE activity_id = %s
+              AND distance_m IS NOT NULL
+              AND elapsed_duration_ms IS NOT NULL
+        ),
+        grouped AS (
+            SELECT
+                mile_index,
+                MIN(distance_m) AS start_m,
+                MAX(distance_m) AS end_m,
+                MIN(elapsed_duration_ms) AS start_ms,
+                MAX(elapsed_duration_ms) AS end_ms,
+                AVG(heartrate_bpm)::numeric(5, 1) AS avg_hr
+            FROM pts
+            GROUP BY mile_index
+            ORDER BY mile_index ASC
+        )
+        SELECT
+            mile_index,
+            ROUND((end_m - start_m)::numeric, 2) AS distance_m,
+            ROUND(((end_ms - start_ms) / 1000.0)::numeric, 2) AS elapsed_s,
+            avg_hr
+        FROM grouped
+        WHERE (end_m - start_m) > 0
+          AND (end_ms - start_ms) >= 0
+        ORDER BY mile_index ASC
+    """
+    rows = sql_to_dict(sql, (_METERS_PER_MILE, activity_id)) or []
+    splits: List[Dict[str, Any]] = []
+    for row in rows:
+        dist_m = float(row["distance_m"])
+        elapsed_s = float(row["elapsed_s"])
+        miles = dist_m / _METERS_PER_MILE
+        pace_s = round(elapsed_s / miles, 2) if miles > 0 else None
+        is_partial = dist_m < (_METERS_PER_MILE * 0.98)
+        splits.append({
+            "mile_index": int(row["mile_index"]),
+            "distance_m": round(dist_m, 2),
+            "elapsed_s": round(elapsed_s, 2),
+            "pace_s_per_mi": pace_s,
+            "avg_hr": float(row["avg_hr"]) if row.get("avg_hr") is not None else None,
+            "is_partial": is_partial,
+        })
+    return splits
+
+
+def _compute_aligned_series_from_distance(
+    activity_id: int,
+    target_points: int = _CACHE_SERIES_POINTS,
+) -> List[Dict[str, Any]]:
+    """Compute a downsampled distance-aligned HR/elevation series (~150 points)."""
+    sql = """
+        WITH bounds AS (
+            SELECT MAX(distance_m) AS max_m
+            FROM activities.activity_details_distance
+            WHERE activity_id = %s
+              AND distance_m IS NOT NULL
+        ),
+        bucketed AS (
+            SELECT
+                FLOOR((d.distance_m / GREATEST(b.max_m, 1)) * %s)::int AS bucket,
+                MAX(d.distance_m) AS distance_m,
+                AVG(d.heartrate_bpm) AS heartrate_bpm,
+                AVG(COALESCE(d.elevation_m_smooth, d.elevation_m)) AS elevation_m
+            FROM activities.activity_details_distance d
+            CROSS JOIN bounds b
+            WHERE d.activity_id = %s
+              AND d.distance_m IS NOT NULL
+              AND b.max_m > 0
+            GROUP BY bucket
+            ORDER BY bucket ASC
+        )
+        SELECT
+            distance_m,
+            heartrate_bpm,
+            elevation_m
+        FROM bucketed
+        ORDER BY distance_m ASC
+    """
+    rows = sql_to_dict(sql, (activity_id, max(target_points - 1, 1), activity_id)) or []
+    series: List[Dict[str, Any]] = []
+    for row in rows:
+        dist_m = float(row["distance_m"])
+        series.append({
+            "distance_m": round(dist_m, 1),
+            "distance_mi": round(dist_m / _METERS_PER_MILE, 3),
+            "heartrate_bpm": round(float(row["heartrate_bpm"]), 1) if row.get("heartrate_bpm") is not None else None,
+            "elevation_m": round(float(row["elevation_m"]), 1) if row.get("elevation_m") is not None else None,
+        })
+    return series
+
+
+def _compute_nutrition_lookback(activity_id: int) -> Dict[str, Optional[float]]:
+    """Compute pre-activity nutrition sums from food.diary_entries (2h caffeine, 2h/12h kcal)."""
+    sql = """
+        SELECT
+            a.start_time_utc,
+            COALESCE(SUM(CASE
+                WHEN f.logged_at >= a.start_time_utc - INTERVAL '2 hours'
+                 AND f.logged_at <= a.start_time_utc
+                THEN f.caffeine_mg END), 0) AS caffeine_2h_mg,
+            COALESCE(SUM(CASE
+                WHEN f.logged_at >= a.start_time_utc - INTERVAL '2 hours'
+                 AND f.logged_at <= a.start_time_utc
+                THEN f.kcal END), 0) AS kcal_2h,
+            COALESCE(SUM(CASE
+                WHEN f.logged_at >= a.start_time_utc - INTERVAL '12 hours'
+                 AND f.logged_at <= a.start_time_utc
+                THEN f.kcal END), 0) AS kcal_12h,
+            COUNT(f.entry_id) AS entry_count
+        FROM activities.activities a
+        LEFT JOIN food.diary_entries f
+          ON f.logged_at >= a.start_time_utc - INTERVAL '12 hours'
+         AND f.logged_at <= a.start_time_utc
+        WHERE a.activity_id = %s
+        GROUP BY a.start_time_utc
+    """
+    rows = sql_to_dict(sql, (activity_id,)) or []
+    if not rows or int(rows[0].get("entry_count") or 0) == 0:
+        return {"caffeine_2h_mg": None, "kcal_2h": None, "kcal_12h": None}
+    row = rows[0]
+    return {
+        "caffeine_2h_mg": round(float(row["caffeine_2h_mg"]), 1) if row.get("caffeine_2h_mg") is not None else None,
+        "kcal_2h": round(float(row["kcal_2h"]), 1) if row.get("kcal_2h") is not None else None,
+        "kcal_12h": round(float(row["kcal_12h"]), 1) if row.get("kcal_12h") is not None else None,
+    }
+
+
+def compute_and_store_activity_cache(activity_id: int) -> None:
+    """
+    Compute and upsert precomputed mile splits and report cache rows for an activity.
+
+    Populates `activities.activity_mile_splits` and `activities.activity_report_cache`
+    from `activities.activity_details_distance` and `food.diary_entries`.
+    """
+    int_a = int(activity_id)
+    splits = _compute_mile_splits_from_distance(int_a)
+    series = _compute_aligned_series_from_distance(int_a)
+    nutrition = _compute_nutrition_lookback(int_a)
+
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM activities.activity_mile_splits WHERE activity_id = %s",
+                (int_a,),
+            )
+            if splits:
+                values = [
+                    (
+                        int_a,
+                        s["mile_index"],
+                        s["distance_m"],
+                        s["elapsed_s"],
+                        s["pace_s_per_mi"],
+                        s["avg_hr"],
+                        s["is_partial"],
+                    )
+                    for s in splits
+                ]
+                execute_values(
+                    cur,
+                    """
+                    INSERT INTO activities.activity_mile_splits (
+                        activity_id, mile_index, distance_m, elapsed_s,
+                        pace_s_per_mi, avg_hr, is_partial, updated_at
+                    )
+                    VALUES %s
+                    """,
+                    [v + (None,) for v in values],
+                    template="(%s, %s, %s, %s, %s, %s, %s, COALESCE(%s, CURRENT_TIMESTAMP))",
+                )
+
+            cur.execute(
+                """
+                INSERT INTO activities.activity_report_cache (
+                    activity_id, series_json, nutrition_json, updated_at
+                )
+                VALUES (%s, %s::jsonb, %s::jsonb, CURRENT_TIMESTAMP)
+                ON CONFLICT (activity_id) DO UPDATE SET
+                    series_json = EXCLUDED.series_json,
+                    nutrition_json = EXCLUDED.nutrition_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (int_a, json.dumps(series), json.dumps(nutrition)),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_activity_mile_splits(activity_id: int) -> List[Dict[str, Any]]:
+    """
+    Return cached mile splits for an activity, computing on demand if absent.
+    """
+    sql = """
+        SELECT
+            mile_index,
+            distance_m,
+            elapsed_s,
+            pace_s_per_mi,
+            avg_hr,
+            is_partial
+        FROM activities.activity_mile_splits
+        WHERE activity_id = %s
+        ORDER BY mile_index ASC
+    """
+    try:
+        rows = sql_to_dict(sql, (activity_id,)) or []
+    except Exception:
+        rows = []
+    if rows:
+        return [
+            {
+                "mile_index": int(r["mile_index"]),
+                "distance_m": float(r["distance_m"]),
+                "elapsed_s": float(r["elapsed_s"]),
+                "pace_s_per_mi": float(r["pace_s_per_mi"]) if r.get("pace_s_per_mi") is not None else None,
+                "avg_hr": float(r["avg_hr"]) if r.get("avg_hr") is not None else None,
+                "is_partial": bool(r.get("is_partial")),
+            }
+            for r in rows
+        ]
+    return _compute_mile_splits_from_distance(activity_id)
+
+
+def get_activity_report_cache(activity_id: int) -> Optional[Dict[str, Any]]:
+    """
+    Return cached downsampled series and nutrition JSONB for an activity, or None.
+    """
+    sql = """
+        SELECT series_json, nutrition_json, updated_at
+        FROM activities.activity_report_cache
+        WHERE activity_id = %s
+    """
+    try:
+        rows = sql_to_dict(sql, (activity_id,)) or []
+    except Exception:
+        return None
+    if not rows:
+        return None
+    row = rows[0]
+    return {
+        "series": row.get("series_json") or [],
+        "nutrition": row.get("nutrition_json") or {},
+        "updated_at": row.get("updated_at"),
+    }
+
+
+def get_course_comparison_baselines(segment_id: int, activity_id: int) -> Dict[str, Any]:
+    """
+    Return current effort, comparison baselines (prior, best_cycle, best_365, all_time),
+    and up to 30 prior comparable efforts from activities.vw_segment_leaderboard.
+    """
+    rows = get_segment_leaderboard(segment_id)
+    current = next((r for r in rows if int(r.get("activity_id") or 0) == int(activity_id)), None)
+    others = [r for r in rows if int(r.get("activity_id") or 0) != int(activity_id)]
+
+    def _start_key(r: Dict[str, Any]) -> str:
+        return str(r.get("start_time_utc") or "")
+
+    def _elapsed_key(r: Dict[str, Any]) -> float:
+        val = r.get("elapsed_duration_s")
+        return float(val) if val is not None else float("inf")
+
+    current_start = _start_key(current) if current else ""
+    earlier = [r for r in others if not current_start or _start_key(r) < current_start]
+    earlier_sorted = sorted(earlier, key=_start_key, reverse=True)
+
+    prior = earlier_sorted[0] if earlier_sorted else None
+    cycle_candidates = [r for r in others if r.get("cycle_name") == "Current Cycle"]
+    y365_candidates = [r for r in others if r.get("cycle_name") in ("Current Cycle", "Last 365")]
+
+    best_cycle = min(cycle_candidates, key=_elapsed_key) if cycle_candidates else None
+    best_365 = min(y365_candidates, key=_elapsed_key) if y365_candidates else None
+    all_time = min(others, key=_elapsed_key) if others else None
+
+    return {
+        "current": current,
+        "prior": prior,
+        "best_cycle": best_cycle,
+        "best_365": best_365,
+        "all_time": all_time,
+        "history": earlier_sorted[:30],
+    }
+
+
+def get_course_effort_distribution(segment_id: int) -> List[Dict[str, Any]]:
+    """
+    Return distinct efforts on a course/segment ordered fastest-first for distribution charts.
+    """
+    sql = """
+        SELECT
+            activity_id,
+            start_time_utc,
+            elapsed_duration_s,
+            avg_hr
+        FROM activities.vw_segment_leaderboard
+        WHERE segment_id = %s
+          AND elapsed_duration_s IS NOT NULL
+        ORDER BY elapsed_duration_s ASC, start_time_utc ASC
+    """
+    return sql_to_dict(sql, (segment_id,)) or []
+
+
+def search_matching_activities(
+    activity_type: Optional[str] = None,
+    min_distance_mi: Optional[float] = None,
+    max_distance_mi: Optional[float] = None,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """
+    Return newest-first activities filtered by activity type and distance range (miles).
+    """
+    bounded_limit = max(1, min(int(limit or 50), 100))
+    conditions: List[str] = ["distance_m IS NOT NULL", "distance_m > 0"]
+    params: List[Any] = []
+
+    if activity_type in _ACTIVITY_TYPE_PATTERNS:
+        conditions.append(f"({_ACTIVITY_TYPE_PATTERNS[activity_type]})")
+        params.extend(_ACTIVITY_TYPE_PARAMS[activity_type])
+    elif activity_type == "Other":
+        conditions.append(
+            "activity_type_name NOT ILIKE %s "
+            "AND activity_type_name NOT ILIKE %s "
+            "AND activity_type_name NOT ILIKE %s"
+        )
+        params.extend(["%run%", "%hik%", "%walk%"])
+
+    if min_distance_mi is not None:
+        conditions.append("distance_m >= %s")
+        params.append(float(min_distance_mi) * _METERS_PER_MILE)
+
+    if max_distance_mi is not None:
+        conditions.append("distance_m <= %s")
+        params.append(float(max_distance_mi) * _METERS_PER_MILE)
+
+    where_sql = " AND ".join(conditions)
+    sql = f"""
+        SELECT
+            activity_id,
+            activity_name,
+            activity_type_name,
+            start_time_utc,
+            ROUND((distance_m / %s)::numeric, 2) AS distance_mi,
+            duration_elapsed_s
+        FROM activities.activities
+        WHERE {where_sql}
+        ORDER BY start_time_utc DESC, activity_id DESC
+        LIMIT %s
+    """
+    query_params: List[Any] = [_METERS_PER_MILE] + params + [bounded_limit]
+    return sql_to_dict(sql, tuple(query_params)) or []
+
+
+def get_closest_course_candidate(activity_id: int) -> Optional[Dict[str, Any]]:
+    """
+    Return the closest unmatched/unrejected course (`is_course = TRUE`) for an
+    activity using PostGIS Hausdorff distance in the course's UTM projection.
+    """
+    rows = sql_to_dict(
+        """
+        SELECT
+            s.segment_id,
+            s.segment_name,
+            s.distance_m::float AS course_distance_m,
+            a.distance_m::float AS activity_distance_m,
+            ST_HausdorffDistance(
+                ST_Transform(ST_Force2D(a.activity_path), s.utm_srid),
+                ST_Force2D(s.segment_path_transformed)
+            ) AS hausdorff_m,
+            ST_Distance(
+                ST_Transform(ST_StartPoint(a.activity_path), s.utm_srid),
+                ST_StartPoint(s.segment_path_transformed)
+            ) AS start_dist_m,
+            ST_Distance(
+                ST_Transform(ST_EndPoint(a.activity_path), s.utm_srid),
+                ST_EndPoint(s.segment_path_transformed)
+            ) AS end_dist_m
+        FROM activities.activities a
+        JOIN activities.segments s
+          ON s.is_course = TRUE
+         AND s.segment_path_transformed IS NOT NULL
+         AND s.utm_srid IS NOT NULL
+         AND a.activity_path IS NOT NULL
+        WHERE a.activity_id = %s
+          AND s.distance_m BETWEEN a.distance_m * 0.65 AND a.distance_m * 1.35
+          AND NOT EXISTS (
+              SELECT 1
+              FROM activities.segment_matches sm
+              WHERE sm.segment_id = s.segment_id
+                AND sm.activity_id = a.activity_id
+          )
+        ORDER BY hausdorff_m ASC NULLS LAST
+        LIMIT 1
+        """,
+        (int(activity_id),),
+    )
+    if not rows:
+        return None
+    r = rows[0]
+    hausdorff = float(r["hausdorff_m"]) if r.get("hausdorff_m") is not None else 0.0
+    course_dist = float(r["course_distance_m"]) if r.get("course_distance_m") is not None else 0.0
+    act_dist = float(r["activity_distance_m"]) if r.get("activity_distance_m") is not None else 0.0
+    return {
+        "segment_id": int(r["segment_id"]),
+        "segment_name": str(r.get("segment_name") or ""),
+        "course_distance_m": course_dist,
+        "activity_distance_m": act_dist,
+        "hausdorff_m": hausdorff,
+        "start_dist_m": float(r["start_dist_m"]) if r.get("start_dist_m") is not None else 0.0,
+        "end_dist_m": float(r["end_dist_m"]) if r.get("end_dist_m") is not None else 0.0,
+    }
+
+
+def respond_course_match_candidate(
+    activity_id: int, segment_id: int, approved: bool
+) -> Dict[str, Any]:
+    """
+    Confirm or reject a manual course rematch for an activity using the full
+    activity distance span via segment_matching_finalize_match.
+    On approval, refreshes segment details and clears the cached report row.
+    """
+    seg = sql_to_dict(
+        "SELECT segment_id, segment_name FROM activities.segments WHERE segment_id = %s AND is_course = TRUE",
+        (int(segment_id),),
+    )
+    if not seg:
+        raise ValueError(f"Course segment_id={segment_id} not found")
+
+    bounds = sql_to_dict(
+        """
+        SELECT
+            MIN(distance_m)::integer AS start_m,
+            MAX(distance_m)::integer AS end_m
+        FROM activities.activity_details_distance
+        WHERE activity_id = %s
+        """,
+        (int(activity_id),),
+    )
+    if not bounds or bounds[0].get("end_m") is None:
+        raise ValueError(f"No distance telemetry found for activity_id={activity_id}")
+
+    start_m = int(bounds[0]["start_m"] or 0)
+    end_m = int(bounds[0]["end_m"])
+    flag = "TRUE" if approved else "FALSE"
+    err = qec(
+        f"CALL activities.segment_matching_finalize_match({flag}, %s, %s, %s, %s, %s::NUMERIC)",
+        [int(activity_id), int(segment_id), start_m, end_m, 1.0 if approved else 0.0],
+    )
+    if err:
+        raise ValueError(f"finalize course match failed: {err}")
+
+    if approved:
+        err = qec("CALL staging.update_segment_details(%s);", [int(activity_id)])
+        if err:
+            raise ValueError(f"update_segment_details failed: {err}")
+        qec(
+            "DELETE FROM activities.activity_report_cache WHERE activity_id = %s",
+            [int(activity_id)],
+        )
+
+    return {
+        "approved": approved,
+        "activity_id": int(activity_id),
+        "segment_id": int(segment_id),
+        "segment_name": str(seg[0].get("segment_name") or ""),
+    }
+
+
 __all__ = [
     'get_activities_list',
     'get_activity_by_id',
@@ -1454,6 +1937,14 @@ __all__ = [
     'get_activity_report_efforts',
     'get_activity_report_charts',
     'get_activity_course_path',
+    'compute_and_store_activity_cache',
+    'get_activity_mile_splits',
+    'get_activity_report_cache',
+    'get_course_comparison_baselines',
+    'get_course_effort_distribution',
+    'get_closest_course_candidate',
+    'respond_course_match_candidate',
+    'search_matching_activities',
     # 009-002 Leaderboards
     'get_leaderboard_segments',
     'get_segment_leaderboard',

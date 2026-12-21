@@ -41,7 +41,7 @@ Everything you learn here goes into the Surfaces lines in step 4, because the pl
 3. **Acceptance Criteria:** one checkbox line plus one `auto:` line each.
    - The AC line is what the human does and sees, checked at 360x740 and 448x875 for UI: `- [ ] AC-1: <do> -> <see> (covers B1)`. It is the human's UAT step; there is no separate `human:` line.
    - `auto:` is one of:
-     - An existing compile, type-check or import check (default): `npx tsc --noEmit` (cwd `frontend\pifitness`), `python -m py_compile <path>`, or an existing test that already covers the area.
+     - An existing compile, type-check or import check (default): `frontend\pifitness\node_modules\.bin\tsc.cmd --noEmit -p frontend\pifitness\tsconfig.json`, `python -m py_compile <path>`, or an existing test that already covers the area.
      - `new test <path>::<name> [invariant|contract|smoke|journey]`: only for a lasting rule other features could break, and only after the human approves it in an OQ. Until then use the nearest existing check or `none (<reason>)` and add `(pending OQ-n)` to the AC line. Never use `new test` for an expected value, label, count, order, text or layout, for a one-time request or a bug reproduction, or for anything the human checks in UAT.
      - `none (<reason>)`, only when truly impossible.
    - The `auto:` lines are the complete list of new tests; fewer is better and zero is normal.

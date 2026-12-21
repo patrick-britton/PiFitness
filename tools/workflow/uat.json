@@ -1,29 +1,101 @@
 {
-  "feature_id": "feat-automatic-recommendations",
-  "title": "Automatic Recommendations",
-  "generated_at": "2026-12-15",
+  "feature_id": "feat-recent-activity-unified-compare",
+  "title": "Recent Activity: Unified Comparison Screen",
+  "generated_at": "2026-12-21",
   "acceptance_criteria": [
     {
       "id": "AC-1",
-      "text": "Run nightly enrichment for a playlist with `make_recs=true` -> un-enriched tracks and their artists on that playlist are enriched with genre, tag, similarity, and popularity data from MusicBrainz, ListenBrainz, Deezer, TheAudioDB, and Discogs (no Last.fm) stored in `enrich` tables, respecting <= 1 req/s and exponential backoff on 429/5xx (covers B1, B2, B7, B8)",
-      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m pytest tests/ -m \"not slow and not integration and not live\" -q",
+      "text": "Open a run on the Recent Activity screen -> all stats from the five Leaders types appear on one scrolling page with no type dropdowns or tabs required (covers B1)",
+      "auto": "npx tsc --noEmit",
       "done": false
     },
     {
       "id": "AC-2",
-      "text": "Re-run nightly enrichment on already-enriched tracks -> basic enrichment is skipped if already present, popularity snapshot is refreshed at most once per 7 days, and at most 100 tracks (or 500 for batch >= 5 endpoints) are processed per nightly run (covers B3, B4)",
-      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m pytest tests/ -m \"not slow and not integration and not live\" -q",
+      "text": "View the top header -> shows course/activity name, date and time, prev/next/refresh/search buttons, and three verdict pills (Δ Prior, Δ Best, course rank with gold/silver/bronze medals for ranks 1–3, plain rank for 4+) (covers B2)",
+      "auto": "npx tsc --noEmit",
       "done": false
     },
     {
       "id": "AC-3",
-      "text": "Run recommendation generation for any `make_recs=true` playlist -> playlists whose `(r)` child playlist already has 50 tracks exit early; otherwise `music.track_recommendations` is populated with scored candidates (external similarity, highly rated artist tracks, predicted ELO) not already on the playlist or excluded/decided, and the top 50 ISRCs are pushed to the `(r)` child playlist on Spotify (covers B5, B7, B9)",
-      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m pytest tests/ -m \"not slow and not integration and not live\" -q",
+      "text": "Tap the magnifying glass in the header -> \"Find matching activities\" modal opens with Type chips, Min/Max distance (mi) inputs defaulting to ±0.5 mi around the current run, and newest-first matches; tapping a match loads that run (covers B2)",
+      "auto": "npx tsc --noEmit",
       "done": false
     },
     {
       "id": "AC-4",
-      "text": "Play a track from a `(r)` recommendation child playlist in Now Playing at 360x740 and 448x875 -> Promote, Soft Reject, and Hard Reject controls appear only during recommendation playlist playback; Promote adds to parent playlist and records `was_promoted=true` in `music.track_recommendation_decisions`; Soft Reject records exclusion without skipping; Hard Reject records `was_promoted=false` and skips track; next refresh removes promoted/rejected tracks from `(r)` and never re-recommends them (covers B6)",
+      "text": "View the hero card at 360×740 and 448×875 -> route map thumbnail on left (when GPS exists) and 2×2 tiles (Time, Pace/mi, Avg HR, Elevation gain) each showing value plus P (vs Prior) and B (vs All-time) deltas (covers B3)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-5",
+      "text": "Tap baseline chips (Prior, Best cycle, Best 365, All-time; default All-time) -> HR overlay, Speed/Fitness/Efficiency card, and Scorecard update in place with no navigation or reload; hero tiles, Segments, All metrics, and Mile splits keep showing Prior and All-time (covers B4)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-6",
+      "text": "View the Speed, Fitness, Efficiency card -> shows Speed % (0–100% track), Fitness (VO2 max & resting HR deltas), Efficiency % with raw EF caption, and a one-line plain-language summary (covers B5)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-7",
+      "text": "View the Scorecard -> centered diverging bars for Pace, Efficiency, Avg HR, Cadence, Stride, GCT, and Weight on one shared typical-variation axis (percent fallback when <8 runs), overflow chevrons for clamped values, and true native value + delta labels (covers B6)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-8",
+      "text": "View the Segments card -> shows whole-course summary row then each sub-segment with rank (medals for 1–3), shared-scale Δ Prior bar, Δ Prior, and Δ Best; tapping a row opens the embedded leaderboard (covers B7)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-9",
+      "text": "Scroll to All metrics -> six grouped HTML tables with header scopes (Performance, Running form, Conditions, Fitness and body, Load and recovery, Nutrition: Caffeine last 2 h, Calories last 2 h, Calories last 12 h) showing This run, Δ Prior, Δ All-time (covers B8)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-10",
+      "text": "Inspect deltas and missing values across all cards -> blue (`#6cb2ff`) is better, orange (`#ff9f5a`) is worse, gray is neutral/within band; true minus `−` always shown; null shows `–`, unrecorded sensor shows `n/a`; every number displays its unit (covers B9)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-11",
+      "text": "View the HR and elevation chart -> this run's HR (15 s rolling median) with selected baseline HR as faint dashed overlay lined up by distance (mi), elevation fill in bottom third, median/max lines, ~150-point shared distance grid (covers B10)",
+      "auto": "python -m py_compile backend/pifitness/activities/router.py",
+      "done": false
+    },
+    {
+      "id": "AC-12",
+      "text": "View the Effort distribution chart and tap a block -> horizontal axis grouped in 1-minute buckets of overall time, with stacked distinct efforts per bucket (fastest effort lowest); only the displayed activity is colored; tapping a block shows which run it is (date, time, HR) (covers B11)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-13",
+      "text": "View Mile splits at bottom of page -> Pace, HR, Δ Prior, Δ All-time per mile (partial last mile allowed) plus Avg row, highlighting fastest and slowest miles, precomputed from `activity_details_distance` during activity processing / leaderboard updates (covers B12)",
+      "auto": "python -m py_compile backend/pifitness/activities/queries.py",
+      "done": false
+    },
+    {
+      "id": "AC-14",
+      "text": "Inspect all charts at 360×740 and 448×875 -> nice domains, minimum spans/floors, clamped outliers with overflow markers, and legible tick density (covers B13)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-15",
+      "text": "Check known glitches -> no duplicate Gap, explicit \"segment rank\" vs \"all-time rank\" labels, unchanged values render gray (not red), and stuck Load % / Altitude acclimation values are fixed or displayed as `–` (covers B14)",
+      "auto": "npx tsc --noEmit",
+      "done": false
+    },
+    {
+      "id": "AC-16",
+      "text": "Open a first attempt and a no-GPS/treadmill run -> first attempt hides all Δ UI; no-GPS hides map, segments, and distance overlay if no distance records; missing values render `–` without broken charts (covers B15)",
       "auto": "npx tsc --noEmit",
       "done": false
     }

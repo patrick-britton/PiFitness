@@ -11,6 +11,7 @@ import time
 import threading
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from starlette.responses import JSONResponse
 from typing import Optional
 from datetime import date
@@ -26,6 +27,13 @@ from pifitness.activities.queries import (
     get_activity_report_efforts,
     get_activity_report_charts,
     get_activity_course_path,
+    get_activity_mile_splits,
+    get_activity_report_cache,
+    get_course_comparison_baselines,
+    get_course_effort_distribution,
+    get_closest_course_candidate,
+    respond_course_match_candidate,
+    search_matching_activities,
     # 009-002 Leaderboards
     get_leaderboard_segments,
     get_segment_leaderboard,
@@ -59,6 +67,13 @@ from pifitness.activities.schemas import (
     ActivityReportEfficiency,
     ActivityElevationPoint,
     ActivityHeartratePoint,
+    ActivityMetricSnapshot,
+    ActivityNutritionSnapshot,
+    ActivityBaseline,
+    ActivityAlignedSeriesPoint,
+    ActivityMileSplit,
+    ActivityEffortPoint,
+    ActivitySearchMatch,
     Leaderboard,
     LeaderboardEffort,
     LeaderboardVisualsRequest,
@@ -743,6 +758,116 @@ def _safe_int_default(value, default: int = 0) -> int:
     return default if result is None else result
 
 
+_METERS_TO_FEET = 3.28084
+
+
+def _negate_delta(value) -> Optional[float]:
+    """Convert reference - current (positive = faster) to this run - baseline (negative = faster)."""
+    num = _safe_float(value)
+    return -num if num is not None else None
+
+
+def _map_mile_splits(raw_splits: list) -> list[ActivityMileSplit]:
+    """Convert query split dicts into ActivityMileSplit models."""
+    mapped: list[ActivityMileSplit] = []
+    for s in raw_splits or []:
+        mile_num = _safe_int(s.get('mile_index') if 'mile_index' in s else s.get('mile_number'))
+        if mile_num is None:
+            continue
+        mapped.append(
+            ActivityMileSplit(
+                mile_number=mile_num,
+                distance_m=_safe_float_default(s.get('distance_m'), 0.0),
+                elapsed_s=_safe_float(s.get('elapsed_s')),
+                pace_s_per_mi=_safe_float(s.get('pace_s_per_mi')),
+                avg_hr=_safe_float(s.get('avg_hr')),
+                is_partial=bool(s.get('is_partial')),
+            )
+        )
+    return mapped
+
+
+def _row_to_metric_snapshot(
+    row: dict,
+    *,
+    elevation_gain_m: Optional[float] = None,
+    nutrition: Optional[dict] = None,
+    distance_mi: Optional[float] = None,
+) -> ActivityMetricSnapshot:
+    """Map a leaderboard or activity row dict into an ActivityMetricSnapshot."""
+    elapsed_s = _safe_float(row.get('elapsed_duration_s') if 'elapsed_duration_s' in row else row.get('duration_elapsed_s'))
+    pace_s_per_mi = None
+    if elapsed_s is not None and distance_mi is not None and distance_mi > 0:
+        pace_s_per_mi = round(elapsed_s / distance_mi, 2)
+
+    elev_ft = round(elevation_gain_m * _METERS_TO_FEET, 1) if elevation_gain_m is not None else None
+    nut = nutrition or {}
+    start_val = row.get('start_time_utc')
+    return ActivityMetricSnapshot(
+        activity_id=_safe_int(row.get('activity_id')),
+        start_time_utc=str(start_val) if start_val is not None else None,
+        elapsed_duration_s=elapsed_s,
+        pace_s_per_mi=pace_s_per_mi,
+        pace_str=str(row['pace_str']) if row.get('pace_str') is not None else _format_pace(distance_mi or 0.0, elapsed_s),
+        avg_hr=_safe_float(row.get('avg_hr')),
+        max_hr=_safe_float(row.get('max_hr')),
+        elevation_gain_ft=elev_ft,
+        vo2_max_value=_safe_float(row.get('vo2_max_value')),
+        resting_hr_asleep=_safe_float(row.get('resting_hr_asleep')),
+        resting_hr_awake=_safe_float(row.get('resting_hr_awake')),
+        weight_lb=_safe_float(row.get('weight_lb')),
+        fat_pct=_safe_float(row.get('fat_pct')),
+        muscle_pct=_safe_float(row.get('muscle_pct')),
+        training_load_acute=_safe_float(row.get('training_load_acute')),
+        training_load_pct=_safe_float(row.get('training_load_pct')),
+        sleep_hours=_safe_float(row.get('sleep_hours')),
+        sleep_score=_safe_float(row.get('sleep_score')),
+        awake_hours=_safe_float(row.get('awake_hours')),
+        avg_perf=_safe_float(row.get('avg_perf')),
+        avg_cadence=_safe_float(row.get('avg_cadence')),
+        avg_stride_length=_safe_float(row.get('avg_stride_length')),
+        avg_gct=_safe_float(row.get('avg_gct')),
+        avg_vert_osc=_safe_float(row.get('avg_vert_osc')),
+        avg_vert_ratio=_safe_float(row.get('avg_vert_ratio')),
+        avg_balance=_safe_float(row.get('avg_balance')),
+        avg_temp=_safe_float(row.get('avg_temp')),
+        altitude_acclimation_m=_safe_float(row.get('altitude_acclimation_m')),
+        heat_acclimation_pct=_safe_float(row.get('heat_acclimation_pct')),
+        caffeine_2h_mg=_safe_float(nut.get('caffeine_2h_mg')),
+        kcal_2h=_safe_float(nut.get('kcal_2h')),
+        kcal_12h=_safe_float(nut.get('kcal_12h')),
+    )
+
+
+def _lookup_nearest_hr(series: list, dist_m: float) -> Optional[float]:
+    """Find the heartrate_bpm of the series point closest to dist_m."""
+    if not series:
+        return None
+    best = min(series, key=lambda pt: abs(_safe_float_default(pt.get('distance_m'), 0.0) - dist_m))
+    return _safe_float(best.get('heartrate_bpm'))
+
+
+def _merge_aligned_series(
+    current_series: list,
+    prior_series: list,
+    all_time_series: list,
+) -> list[ActivityAlignedSeriesPoint]:
+    """Merge current and baseline downsampled series keyed by cumulative distance."""
+    merged: list[ActivityAlignedSeriesPoint] = []
+    for pt in current_series or []:
+        dist_m = _safe_float_default(pt.get('distance_m'), 0.0)
+        merged.append(
+            ActivityAlignedSeriesPoint(
+                distance_m=dist_m,
+                elevation_m=_safe_float(pt.get('elevation_m')),
+                heartrate_bpm=_safe_float(pt.get('heartrate_bpm')),
+                prior_heartrate_bpm=_lookup_nearest_hr(prior_series, dist_m) if prior_series else None,
+                all_time_heartrate_bpm=_lookup_nearest_hr(all_time_series, dist_m) if all_time_series else None,
+            )
+        )
+    return merged
+
+
 @router.get("/report")
 async def get_activity_report(activity_id: Optional[int] = None):
     """
@@ -816,8 +941,8 @@ async def get_activity_report(activity_id: Optional[int] = None):
                 is_course=True,
                 all_time_rank=_safe_int(course_row.get('all_time_rank')),
                 total_attempts=_safe_int_default(course_row.get('total_attempts'), 0),
-                prior_delta_s=_safe_float(course_row.get('prior_delta_s')),
-                best_delta_s=_safe_float(course_row.get('best_delta_s')),
+                prior_delta_s=_negate_delta(course_row.get('prior_delta_s')),
+                best_delta_s=_negate_delta(course_row.get('best_delta_s')),
             )
 
         for r in effort_rows:
@@ -831,8 +956,8 @@ async def get_activity_report(activity_id: Optional[int] = None):
                 is_course=False,
                 all_time_rank=_safe_int(r.get('all_time_rank')),
                 total_attempts=_safe_int_default(r.get('total_attempts'), 0),
-                prior_delta_s=_safe_float(r.get('prior_delta_s')),
-                best_delta_s=_safe_float(r.get('best_delta_s')),
+                prior_delta_s=_negate_delta(r.get('prior_delta_s')),
+                best_delta_s=_negate_delta(r.get('best_delta_s')),
             ))
 
         # Efficiency bullets (004-006): only run/trail-run efforts on a course;
@@ -875,6 +1000,121 @@ async def get_activity_report(activity_id: Optional[int] = None):
             except (TypeError, ValueError, IndexError):
                 continue
 
+        # Unified comparison payload (graceful fallback when cache tables are absent)
+        try:
+            raw_splits = get_activity_mile_splits(resolved_id) or []
+        except Exception:
+            raw_splits = []
+        mile_splits = _map_mile_splits(raw_splits)
+
+        current_cache = get_activity_report_cache(resolved_id) or {}
+        raw_nutrition = current_cache.get('nutrition') or {}
+        nutrition = ActivityNutritionSnapshot(
+            caffeine_2h_mg=_safe_float(raw_nutrition.get('caffeine_2h_mg')),
+            kcal_2h=_safe_float(raw_nutrition.get('kcal_2h')),
+            kcal_12h=_safe_float(raw_nutrition.get('kcal_12h')),
+        )
+        current_series = current_cache.get('series') or chart_rows
+
+        elevation_m_gain = _safe_float(target.get('elevation_m_gain'))
+        current_metrics = _row_to_metric_snapshot(
+            {
+                'activity_id': resolved_id,
+                'start_time_utc': target.get('start_time_utc'),
+                'elapsed_duration_s': total_time_raw,
+                'avg_hr': target.get('hr_median'),
+                'max_hr': target.get('hr_maximum'),
+            },
+            elevation_gain_m=elevation_m_gain,
+            nutrition=raw_nutrition,
+            distance_mi=distance_mi,
+        )
+
+        baselines: dict[str, Optional[ActivityBaseline]] = {
+            'prior': None,
+            'best_cycle': None,
+            'best_365': None,
+            'all_time': None,
+        }
+        comparable_history: list[ActivityMetricSnapshot] = []
+        effort_distribution: list[ActivityEffortPoint] = []
+        prior_series: list = []
+        all_time_series: list = []
+
+        if course_row and course is not None:
+            course_segment_id = course.segment_id
+            baseline_bundle = get_course_comparison_baselines(course_segment_id, resolved_id)
+            if baseline_bundle.get('current'):
+                current_metrics = _row_to_metric_snapshot(
+                    baseline_bundle['current'],
+                    elevation_gain_m=elevation_m_gain,
+                    nutrition=raw_nutrition,
+                    distance_mi=distance_mi,
+                )
+
+            baseline_labels = {
+                'prior': 'Prior',
+                'best_cycle': 'Best Cycle',
+                'best_365': 'Best 365d',
+                'all_time': 'All-time',
+            }
+            for key, label in baseline_labels.items():
+                row = baseline_bundle.get(key)
+                if not row:
+                    continue
+                base_id = _safe_int(row.get('activity_id'))
+                base_cache = get_activity_report_cache(base_id) if base_id is not None else None
+                base_nutrition = (base_cache or {}).get('nutrition') if base_cache else None
+                if key == 'prior' and base_cache:
+                    prior_series = base_cache.get('series') or []
+                if key == 'all_time' and base_cache:
+                    all_time_series = base_cache.get('series') or []
+                try:
+                    base_splits = _map_mile_splits(get_activity_mile_splits(base_id)) if base_id is not None else []
+                except Exception:
+                    base_splits = []
+                baselines[key] = ActivityBaseline(
+                    key=key,
+                    label=label,
+                    activity_id=base_id,
+                    start_time_utc=str(row.get('start_time_utc')) if row.get('start_time_utc') is not None else None,
+                    metrics=_row_to_metric_snapshot(
+                        row,
+                        elevation_gain_m=elevation_m_gain,
+                        nutrition=base_nutrition,
+                        distance_mi=distance_mi,
+                    ),
+                    mile_splits=base_splits,
+                )
+
+            comparable_history = [
+                _row_to_metric_snapshot(h, elevation_gain_m=elevation_m_gain, distance_mi=distance_mi)
+                for h in (baseline_bundle.get('history') or [])
+            ]
+
+            prior_id = baselines['prior'].activity_id if baselines['prior'] else None
+            all_time_id = baselines['all_time'].activity_id if baselines['all_time'] else None
+            raw_efforts = get_course_effort_distribution(course_segment_id) or []
+            for idx, eff in enumerate(raw_efforts, start=1):
+                eff_id = _safe_int_default(eff.get('activity_id'), 0)
+                dur_s = _safe_float_default(eff.get('elapsed_duration_s'), 0.0)
+                effort_distribution.append(
+                    ActivityEffortPoint(
+                        activity_id=eff_id,
+                        start_time_utc=str(eff.get('start_time_utc')) if eff.get('start_time_utc') is not None else None,
+                        elapsed_duration_s=dur_s,
+                        rank=idx,
+                        is_current=(eff_id == resolved_id),
+                        is_prior=(prior_id is not None and eff_id == prior_id),
+                        is_all_time=(all_time_id is not None and eff_id == all_time_id),
+                        bucket_minute=int(dur_s // 60),
+                    )
+                )
+
+        aligned_series = _merge_aligned_series(current_series, prior_series, all_time_series)
+        is_first_attempt = course_row is None or baselines.get('prior') is None
+        has_gps = bool(safe_path)
+
         report = ActivityReport(
             activity_id=resolved_id,
             nav=nav,
@@ -885,6 +1125,15 @@ async def get_activity_report(activity_id: Optional[int] = None):
             efficiency=efficiency,
             charts=charts,
             course_path=safe_path,
+            is_first_attempt=is_first_attempt,
+            has_gps=has_gps,
+            metrics=current_metrics,
+            baselines=baselines,
+            aligned_series=aligned_series,
+            effort_distribution=effort_distribution,
+            mile_splits=mile_splits,
+            nutrition=nutrition,
+            comparable_history=comparable_history,
         )
         return report.model_dump(mode="json")
 
@@ -894,6 +1143,40 @@ async def get_activity_report(activity_id: Optional[int] = None):
         raise HTTPException(
             status_code=500,
             detail=f"Failed to fetch activity report: {str(e)}",
+        )
+
+
+@router.get("/search")
+async def search_activities_route(
+    activity_type: Optional[str] = None,
+    min_distance_mi: Optional[float] = None,
+    max_distance_mi: Optional[float] = None,
+    limit: int = 50,
+):
+    """Search newest-first matching activities filtered by type and distance range (miles)."""
+    try:
+        rows = search_matching_activities(
+            activity_type=activity_type,
+            min_distance_mi=min_distance_mi,
+            max_distance_mi=max_distance_mi,
+            limit=limit,
+        )
+        matches = [
+            ActivitySearchMatch(
+                activity_id=_safe_int_default(r.get('activity_id'), 0),
+                activity_name=r.get('activity_name'),
+                activity_type_name=r.get('activity_type_name'),
+                start_time_utc=str(r['start_time_utc']) if r.get('start_time_utc') is not None else None,
+                distance_mi=_safe_float(r.get('distance_mi')),
+                elapsed_duration_s=_safe_float(r.get('duration_elapsed_s')),
+            ).model_dump(mode="json")
+            for r in rows
+        ]
+        return matches
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to search matching activities: {str(e)}",
         )
 
 
@@ -1283,3 +1566,37 @@ async def postprocess_activity_endpoint(
         raise HTTPException(status_code=404, detail="Activity not found")
     background_tasks.add_task(_run_postprocess_task, activity_id)
     return {"status": "queued", "activity_id": activity_id}
+
+
+class CourseMatchRespondRequest(BaseModel):
+    segment_id: int
+    approved: bool
+
+
+@router.get("/{activity_id}/course-match/candidate")
+async def get_course_match_candidate_endpoint(activity_id: int):
+    """Find the closest unmatched, unrejected course for an activity."""
+    activity = get_activity_by_id(activity_id)
+    if not activity:
+        raise HTTPException(status_code=404, detail="Activity not found")
+    candidate = get_closest_course_candidate(activity_id)
+    return {"found": candidate is not None, "candidate": candidate}
+
+
+@router.post("/{activity_id}/course-match/respond")
+async def respond_course_match_endpoint(
+    activity_id: int,
+    payload: CourseMatchRespondRequest,
+):
+    """Confirm or reject the closest course match candidate for an activity."""
+    activity = get_activity_by_id(activity_id)
+    if not activity:
+        raise HTTPException(status_code=404, detail="Activity not found")
+    try:
+        return respond_course_match_candidate(
+            activity_id,
+            payload.segment_id,
+            payload.approved,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))

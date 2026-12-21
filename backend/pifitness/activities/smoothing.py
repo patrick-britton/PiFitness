@@ -11,6 +11,7 @@ from psycopg2.extras import execute_values
 
 from pifitness.core.db import get_conn, sql_to_list, qec, one_sql_result
 from pifitness.core.logging import start_timer, elapsed_ms, log_app_event
+from pifitness.activities.queries import compute_and_store_activity_cache
 
 
 def apply_savgol_filter(records, polyorder=3, is_time=False):
@@ -413,6 +414,35 @@ def activity_post_processing_steps(activity_id: int):
             yield (step_id, ms, error)
             if error:
                 return  # Halt pipeline on first error
+
+    # Refresh precomputed comparison report cache (mile splits, downsampled series, nutrition)
+    cache_step_id = 'build_report_cache'
+    yield (cache_step_id, None, None)  # start marker — consumer emits 'running' now
+    t0 = start_timer()
+    error = None
+    try:
+        compute_and_store_activity_cache(int_a)
+        try:
+            log_app_event(cat='Task Executioner',
+                          desc=f'Activity Post Processing Substep: {cache_step_id} for {int_a}',
+                          err=None,
+                          data_event=None)
+        except Exception as log_err:
+            print(f"\nLOGGING ERROR after step {cache_step_id} for {int_a}: {log_err}")
+    except Exception as e:
+        error = str(e)
+        try:
+            log_app_event(cat='Task Executioner',
+                          desc=f'Activity Post Processing Substep Error: {cache_step_id} for {int_a}',
+                          err=error,
+                          data_event=None)
+        except Exception as log_err:
+            print(f"\nLOGGING ERROR after step {cache_step_id} for {int_a}: {log_err}")
+
+    ms = elapsed_ms(t0)
+    yield (cache_step_id, ms, error)
+    if error:
+        return  # Halt pipeline on first error
 
     # Delete queue entry on successful completion of all steps
     try:

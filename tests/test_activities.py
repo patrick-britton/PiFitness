@@ -101,7 +101,7 @@ def test_activity_report_contract_shape():
         assert len(data["segments"]) == 1
         assert data["segments"][0]["name"] == "Hill Sprint"
         assert data["segments"][0]["is_course"] is False
-        assert data["segments"][0]["prior_delta_s"] == 3.0
+        assert data["segments"][0]["prior_delta_s"] == -3.0
         # Efficiency bullets populated for run course efforts.
         assert data["efficiency"]["avg_cadence"] == {"current": 172.0, "prior10_avg": 170.0}
         # New 009-006 chart series + course path fields ride on the same report.

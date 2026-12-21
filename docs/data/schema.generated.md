@@ -1129,6 +1129,32 @@ Do not edit by hand. Regenerate with python tools/db/schema_map.py.
 - `ix_track_xref_isrc`: CREATE INDEX ix_track_xref_isrc ON enrich.track_xref USING btree (track_isrc) WHERE (track_isrc IS NOT NULL)
 - `ix_track_xref_mbid`: CREATE INDEX ix_track_xref_mbid ON enrich.track_xref USING btree (musicbrainz_recording_id) WHERE (musicbrainz_recording_id IS NOT NULL)
 
+### enrich.vw_similar_artists_normalized (VIEW)
+| column | type | nullable |
+|---|---|---|
+| artist_id | text | YES |
+| source | text | YES |
+| similar_artist_name | text | YES |
+| similar_artist_id | text | YES |
+| similar_mbid | text | YES |
+| raw_similarity_score | numeric | YES |
+| normalized_similarity_score | numeric | YES |
+| fetched_at | timestamp with time zone | YES |
+
+### enrich.vw_similar_tracks_normalized (VIEW)
+| column | type | nullable |
+|---|---|---|
+| track_id | text | YES |
+| source | text | YES |
+| similar_title | text | YES |
+| similar_artist | text | YES |
+| similar_track_id | text | YES |
+| similar_isrc | text | YES |
+| similar_mbid | text | YES |
+| raw_similarity_score | numeric | YES |
+| normalized_similarity_score | numeric | YES |
+| fetched_at | timestamp with time zone | YES |
+
 ## Schema exercises
 
 ### exercises.exercise_attempts (TABLE)
