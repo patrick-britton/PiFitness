@@ -286,10 +286,21 @@ export function CoursePathChart({ path }: { path: number[][] }) {
   // Push path data + paint on path/theme change.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    const container = containerRef.current;
+    if (!map || !container) return;
     const coords = (path || []).filter(
       (p) => Array.isArray(p) && p.length >= 2 && isFinite(p[0]) && isFinite(p[1]),
     );
+    const fit = () => {
+      map.resize();
+      if (coords.length > 1) {
+        const bounds = coords.reduce(
+          (b, c) => b.extend(c as [number, number]),
+          new maplibregl.LngLatBounds(coords[0] as [number, number], coords[0] as [number, number]),
+        );
+        map.fitBounds(bounds, { padding: 12, animate: false });
+      }
+    };
     const apply = () => {
       const src = map.getSource('course') as maplibregl.GeoJSONSource | undefined;
       const geojson: GeoJSON.FeatureCollection = {
@@ -312,21 +323,26 @@ export function CoursePathChart({ path }: { path: number[][] }) {
           id: 'course-line',
           type: 'line',
           source: 'course',
-          paint: { 'line-color': lineColor, 'line-width': 2 },
+          paint: { 'line-color': lineColor, 'line-width': 2.5 },
         });
       }
       map.setPaintProperty('course-line', 'line-color', lineColor);
-      if (coords.length > 1) {
-        const bounds = coords.reduce(
-          (b, c) => b.extend(c as [number, number]),
-          new maplibregl.LngLatBounds(coords[0] as [number, number], coords[0] as [number, number]),
-        );
-        map.fitBounds(bounds, { padding: 8, animate: false });
-      }
-      map.resize();
+      fit();
     };
     if (map.loaded()) apply();
     else map.once('load', apply);
+
+    const observer =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            if (map.loaded()) fit();
+          })
+        : null;
+    observer?.observe(container);
+
+    return () => {
+      observer?.disconnect();
+    };
   }, [path, lineColor]);
 
   return (

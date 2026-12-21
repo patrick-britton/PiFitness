@@ -110,6 +110,207 @@ export interface ActivityReportEfficiency {
   avg_vert_ratio: ActivityEfficiencyMetric;
 }
 
+/** Baseline identifiers used across the unified comparison screen. */
+export type BaselineKey = 'prior' | 'best_cycle' | 'best_365' | 'all_time';
+
+/** Display labels for comparison baselines. */
+export const BASELINE_LABELS: Record<BaselineKey, string> = {
+  prior: 'Prior',
+  best_cycle: 'Best cycle',
+  best_365: 'Best 365',
+  all_time: 'All-time',
+};
+
+/** Unified metric snapshot for one activity or course effort. */
+export interface ActivityMetricSnapshot {
+  /** Activity identifier. */
+  activity_id: number | null;
+  /** Effort start timestamp (ISO 8601). */
+  start_time_utc: string | null;
+  /** Elapsed duration in seconds. */
+  elapsed_duration_s: number | null;
+  /** Pace in seconds per mile. */
+  pace_s_per_mi: number | null;
+  /** Formatted pace text (m:ss/mi). */
+  pace_str: string | null;
+  /** Average heart rate (bpm). */
+  avg_hr: number | null;
+  /** Maximum heart rate (bpm). */
+  max_hr: number | null;
+  /** Total elevation gain (ft). */
+  elevation_gain_ft: number | null;
+  /** VO2 max at the time of the effort. */
+  vo2_max_value: number | null;
+  /** Resting heart rate while asleep (bpm). */
+  resting_hr_asleep: number | null;
+  /** Resting heart rate while awake (bpm). */
+  resting_hr_awake: number | null;
+  /** Weight at the time of the effort (lb). */
+  weight_lb: number | null;
+  /** Body-fat percent. */
+  fat_pct: number | null;
+  /** Muscle percent. */
+  muscle_pct: number | null;
+  /** Acute training load. */
+  training_load_acute: number | null;
+  /** Training load percent; null when unavailable. */
+  training_load_pct: number | null;
+  /** Sleep hours before the effort. */
+  sleep_hours: number | null;
+  /** Sleep score. */
+  sleep_score: number | null;
+  /** Awake hours before the effort. */
+  awake_hours: number | null;
+  /** Average performance condition. */
+  avg_perf: number | null;
+  /** Average cadence (spm). */
+  avg_cadence: number | null;
+  /** Average stride length (cm). */
+  avg_stride_length: number | null;
+  /** Average ground contact time (ms). */
+  avg_gct: number | null;
+  /** Average vertical oscillation (cm). */
+  avg_vert_osc: number | null;
+  /** Average vertical ratio (%). */
+  avg_vert_ratio: number | null;
+  /** Average ground contact balance left percent. */
+  avg_balance: number | null;
+  /** Average air temperature (F). */
+  avg_temp: number | null;
+  /** Altitude acclimation (m); null when unavailable. */
+  altitude_acclimation_m: number | null;
+  /** Heat acclimation percent. */
+  heat_acclimation_pct: number | null;
+  /** Caffeine logged in the 2 h before start (mg). */
+  caffeine_2h_mg: number | null;
+  /** Calories logged in the 2 h before start (kcal). */
+  kcal_2h: number | null;
+  /** Calories logged in the 12 h before start (kcal). */
+  kcal_12h: number | null;
+}
+
+/** Pre-activity nutrition lookback totals from food.diary_entries. */
+export interface ActivityNutritionSnapshot {
+  /** Caffeine logged in the 2 h before start (mg). */
+  caffeine_2h_mg: number | null;
+  /** Calories logged in the 2 h before start (kcal). */
+  kcal_2h: number | null;
+  /** Calories logged in the 12 h before start (kcal). */
+  kcal_12h: number | null;
+}
+
+/** Precomputed or on-demand per-mile split summary. */
+export interface ActivityMileSplit {
+  /** 1-based mile index. */
+  mile_number: number;
+  /** Distance covered in this split (meters). */
+  distance_m: number;
+  /** Elapsed duration for this split (seconds). */
+  elapsed_s: number | null;
+  /** Split pace (seconds per mile). */
+  pace_s_per_mi: number | null;
+  /** Average heart rate for this split (bpm). */
+  avg_hr: number | null;
+  /** Elevation gain in this split (ft). */
+  elevation_gain_ft: number | null;
+  /** Average cadence for this split (spm). */
+  avg_cadence: number | null;
+  /** Average stride length for this split (cm). */
+  avg_stride_length: number | null;
+  /** Average ground contact time for this split (ms). */
+  avg_gct: number | null;
+  /** True when the final split is shorter than a full mile. */
+  is_partial: boolean;
+}
+
+/** A comparison baseline effort (prior, best_cycle, best_365, all_time) for a course. */
+export interface ActivityBaseline {
+  /** Baseline identifier. */
+  key: BaselineKey | string;
+  /** Display label (e.g. 'Prior', 'All-time'). */
+  label: string;
+  /** Baseline activity id. */
+  activity_id: number | null;
+  /** Baseline start timestamp (ISO 8601). */
+  start_time_utc: string | null;
+  /** Metric snapshot for the baseline effort. */
+  metrics: ActivityMetricSnapshot;
+  /** Per-mile splits for the baseline effort. */
+  mile_splits: ActivityMileSplit[];
+}
+
+/** Single downsampled point aligned by cumulative distance for overlay charts. */
+export interface ActivityAlignedSeriesPoint {
+  /** Cumulative distance (meters). */
+  distance_m: number;
+  /** Current effort elevation (m). */
+  elevation_m: number | null;
+  /** Current effort heart rate (bpm). */
+  heartrate_bpm: number | null;
+  /** Current effort pace (s/mi). */
+  pace_s_per_mi: number | null;
+  /** Prior baseline heart rate (bpm). */
+  prior_heartrate_bpm: number | null;
+  /** All-time baseline heart rate (bpm). */
+  all_time_heartrate_bpm: number | null;
+  /** Prior baseline pace (s/mi). */
+  prior_pace_s_per_mi: number | null;
+  /** All-time baseline pace (s/mi). */
+  all_time_pace_s_per_mi: number | null;
+}
+
+/** One distinct effort on a course for the effort distribution chart. */
+export interface ActivityEffortPoint {
+  /** Effort activity id. */
+  activity_id: number;
+  /** Effort start timestamp (ISO 8601). */
+  start_time_utc: string | null;
+  /** Effort duration in seconds. */
+  elapsed_duration_s: number;
+  /** All-time rank on the course (fastest = 1). */
+  rank: number | null;
+  /** True when this effort is the displayed activity. */
+  is_current: boolean;
+  /** True when this effort is the prior baseline. */
+  is_prior: boolean;
+  /** True when this effort is the all-time best baseline. */
+  is_all_time: boolean;
+  /** 1-minute histogram bucket floor. */
+  bucket_minute: number | null;
+}
+
+/** Summary row returned by the Find Matching Activities search modal. */
+export interface ActivitySearchMatch {
+  /** Activity identifier. */
+  activity_id: number;
+  /** Activity name. */
+  activity_name: string | null;
+  /** Activity type. */
+  activity_type_name: string | null;
+  /** Start timestamp (ISO 8601). */
+  start_time_utc: string | null;
+  /** Activity distance (miles). */
+  distance_mi: number | null;
+  /** Elapsed duration (seconds). */
+  elapsed_duration_s: number | null;
+  /** Average heart rate (bpm). */
+  avg_hr: number | null;
+  /** Total elevation gain (ft). */
+  elevation_gain_ft: number | null;
+  /** Matched course name, when any. */
+  course_name: string | null;
+  /** Matched course segment id, when any. */
+  segment_id: number | null;
+}
+
+/** Query parameters for GET /api/activities/search. */
+export interface ActivitySearchQuery {
+  activity_type?: string | null;
+  min_distance_mi?: number | null;
+  max_distance_mi?: number | null;
+  limit?: number;
+}
+
 /** Full report for a single activity. */
 export interface ActivityReport {
   /** The resolved activity id (footer caption). */
@@ -130,4 +331,22 @@ export interface ActivityReport {
   charts: ActivityReportCharts;
   /** Simplified course path as [lon, lat] pairs (bare shape; no basemap). */
   course_path: number[][];
+  /** True when the activity has no prior comparable course effort. */
+  is_first_attempt?: boolean;
+  /** True when GPS path coordinates are available for this activity. */
+  has_gps?: boolean;
+  /** Unified metric snapshot for the displayed activity. */
+  metrics?: ActivityMetricSnapshot | null;
+  /** Comparison baselines keyed by 'prior', 'best_cycle', 'best_365', 'all_time'. */
+  baselines?: Partial<Record<BaselineKey, ActivityBaseline | null>>;
+  /** Distance-aligned overlay series for charts. */
+  aligned_series?: ActivityAlignedSeriesPoint[];
+  /** Distinct course efforts for the distribution chart. */
+  effort_distribution?: ActivityEffortPoint[];
+  /** Per-mile split summaries for the displayed activity. */
+  mile_splits?: ActivityMileSplit[];
+  /** Pre-activity nutrition lookback snapshot. */
+  nutrition?: ActivityNutritionSnapshot | null;
+  /** Comparable historical efforts for scorecard spread stats. */
+  comparable_history?: ActivityMetricSnapshot[];
 }

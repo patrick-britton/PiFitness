@@ -169,6 +169,160 @@ def cancel_active_action() -> dict:
     }
 
 
+def apply_local_dev_migrations(log) -> tuple[bool, str]:
+    """Apply pending deploy/migrations/*.sql files to local DEV PostgreSQL only.
+
+    Safely refuses to write unless backend/.env targets localhost/127.0.0.1
+    and the connected database reports ``pifitness_dev``. Tracks applied
+    versions in ``public.schema_migrations`` (dbmate-compatible format).
+    """
+    import re
+
+    env_path = REPO_ROOT / "backend" / ".env"
+    if not env_path.is_file():
+        msg = "backend/.env not found — skipping local migrations."
+        log(msg, "warn")
+        return False, msg
+
+    env: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        env[k.strip()] = v.strip().strip('"').strip("'")
+
+    host = env.get("PG_HOST", "").strip().lower()
+    port = int(env.get("PG_PORT", "5432").strip() or "5432")
+    dbname = env.get("PG_DB", "").strip()
+    user = env.get("PG_USER", "").strip()
+    password = env.get("PG_PASSWORD", "")
+
+    if host not in ("localhost", "127.0.0.1", "::1"):
+        msg = f"Refusing local migrations: PG_HOST='{host}' is not localhost."
+        log(msg, "error")
+        return False, msg
+
+    migrations_dir = REPO_ROOT / "deploy" / "migrations"
+    if not migrations_dir.is_dir():
+        msg = f"Migrations directory not found: {migrations_dir}"
+        log(msg, "warn")
+        return False, msg
+
+    mig_re = re.compile(r"^(\d+).*\.sql$")
+    files: list[tuple[str, Path]] = []
+    for entry in sorted(migrations_dir.iterdir()):
+        if not entry.is_file():
+            continue
+        match = mig_re.match(entry.name)
+        if match:
+            files.append((match.group(1), entry))
+
+    if not files:
+        log("No local migration files found.", "info")
+        return True, "No migrations found"
+
+    try:
+        import psycopg2  # type: ignore[import-untyped]
+    except Exception:
+        # dev_hub.py may run outside .venv — re-invoke with VENV_PYTHON if available.
+        if Path(PYTHON).is_file() and Path(PYTHON).resolve() != Path(sys.executable).resolve():
+            res = subprocess.run(
+                [str(PYTHON), "-c", (
+                    "import sys; sys.path.insert(0, r'" + str(WORKFLOW_DIR) + "'); "
+                    "import dev_hub; ok, msg = dev_hub.apply_local_dev_migrations(lambda m, k='info': print(f'{k}:{m}')); "
+                    "sys.exit(0 if ok else 1)"
+                )],
+                capture_output=True,
+                text=True,
+                **_silent_subprocess_kwargs(),
+            )
+            for line in (res.stdout or "").splitlines():
+                if ":" in line:
+                    k, m = line.split(":", 1)
+                    log(m, k if k in ("info", "ok", "warn", "error", "heading") else "info")
+                elif line.strip():
+                    log(line)
+            for line in (res.stderr or "").splitlines():
+                if line.strip():
+                    log(line, "error")
+            return res.returncode == 0, "Local migrations completed" if res.returncode == 0 else "Local migrations failed"
+        msg = "psycopg2 not available to apply local migrations."
+        log(msg, "error")
+        return False, msg
+
+    conn = None
+    try:
+        conn = psycopg2.connect(
+            host=host,
+            port=port,
+            dbname=dbname,
+            user=user,
+            password=password,
+            connect_timeout=5,
+        )
+        conn.autocommit = False
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_database()")
+            effective_db = str(cur.fetchone()[0])
+            if "dev" not in effective_db.lower():
+                conn.rollback()
+                msg = f"Refusing local migrations: effective DB '{effective_db}' is not a DEV database."
+                log(msg, "error")
+                return False, msg
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS public.schema_migrations (
+                    version varchar(128) PRIMARY KEY
+                )
+                """
+            )
+            cur.execute("SELECT version FROM public.schema_migrations")
+            applied = {str(r[0]) for r in cur.fetchall()}
+            conn.commit()
+
+        pending = [(ver, path) for ver, path in files if ver not in applied]
+        if not pending:
+            log(f"Local DEV migrations up to date ({len(applied)} applied).", "ok")
+            return True, "Up to date"
+
+        log(f"Applying {len(pending)} pending local DEV migration(s) to {effective_db}...")
+        for ver, path in pending:
+            sql_text = path.read_text(encoding="utf-8")
+            up_match = re.search(
+                r"--\s*migrate:up\b(.*?)(?:--\s*migrate:down\b|$)",
+                sql_text,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+            up_sql = up_match.group(1).strip() if up_match else sql_text.strip()
+            if not up_sql:
+                log(f"  Skipping empty migration: {path.name}", "warn")
+                continue
+            with conn.cursor() as cur:
+                cur.execute(up_sql)
+                cur.execute(
+                    "INSERT INTO public.schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING",
+                    (ver,),
+                )
+            conn.commit()
+            log(f"  Applied: {path.name}", "ok")
+
+        return True, f"Applied {len(pending)} migration(s)"
+    except Exception as exc:
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        msg = f"Local migration failed: {exc}"
+        log(msg, "error")
+        return False, msg
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def deliver_gate_decision(answer: str) -> tuple[bool, str | None, str | None]:
     """Deliver a GO / NO-GO decision via out-of-band SSH gate file, falling back to stdin."""
     if answer not in ("GO", "NO-GO"):
@@ -754,6 +908,11 @@ class DevHubHandler(BaseHTTPRequestHandler):
             if action == "launch_local_env":
                 log("Launching Local Environment...", "heading")
                 py_path = str(PYTHON)
+
+                log("Checking local DEV database migrations...")
+                mig_ok, _ = apply_local_dev_migrations(log)
+                if not mig_ok:
+                    log("Continuing launch despite migration warning.", "warn")
 
                 if is_port_open(8000) or is_port_open(3000) or any(p.poll() is None for p in BACKGROUND_PROCS):
                     log("Existing local service(s) detected — safely shutting down before relaunch...")

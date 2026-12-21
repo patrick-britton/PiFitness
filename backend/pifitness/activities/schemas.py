@@ -7,7 +7,7 @@ Cross-surface data contract matching frontend types.
 """
 
 from datetime import datetime, timezone
-from typing import Optional, List, Literal
+from typing import Optional, List, Dict, Literal
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -202,6 +202,111 @@ class ActivityReportEfficiency(BaseModel):
     avg_vert_ratio: ActivityEfficiencyMetric = Field(..., description="Avg vertical ratio (%)")
 
 
+class ActivityMetricSnapshot(BaseModel):
+    """Unified metric snapshot for one activity or course effort."""
+    activity_id: Optional[int] = Field(None, description="Activity identifier")
+    start_time_utc: Optional[str] = Field(None, description="Effort start timestamp (ISO 8601)")
+    elapsed_duration_s: Optional[float] = Field(None, description="Elapsed duration in seconds")
+    pace_s_per_mi: Optional[float] = Field(None, description="Pace in seconds per mile")
+    pace_str: Optional[str] = Field(None, description="Formatted pace text (m:ss/mi)")
+    avg_hr: Optional[float] = Field(None, description="Average heart rate (bpm)")
+    max_hr: Optional[float] = Field(None, description="Maximum heart rate (bpm)")
+    elevation_gain_ft: Optional[float] = Field(None, description="Total elevation gain (ft)")
+    vo2_max_value: Optional[float] = Field(None, description="VO2 max at the time of the effort")
+    resting_hr_asleep: Optional[float] = Field(None, description="Resting heart rate while asleep (bpm)")
+    resting_hr_awake: Optional[float] = Field(None, description="Resting heart rate while awake (bpm)")
+    weight_lb: Optional[float] = Field(None, description="Weight at the time of the effort (lb)")
+    fat_pct: Optional[float] = Field(None, description="Body-fat percent")
+    muscle_pct: Optional[float] = Field(None, description="Muscle percent")
+    training_load_acute: Optional[float] = Field(None, description="Acute training load")
+    training_load_pct: Optional[float] = Field(None, description="Training load percent; null when unavailable")
+    sleep_hours: Optional[float] = Field(None, description="Sleep hours before the effort")
+    sleep_score: Optional[float] = Field(None, description="Sleep score")
+    awake_hours: Optional[float] = Field(None, description="Awake hours before the effort")
+    avg_perf: Optional[float] = Field(None, description="Average performance condition")
+    avg_cadence: Optional[float] = Field(None, description="Average cadence (spm)")
+    avg_stride_length: Optional[float] = Field(None, description="Average stride length (cm)")
+    avg_gct: Optional[float] = Field(None, description="Average ground contact time (ms)")
+    avg_vert_osc: Optional[float] = Field(None, description="Average vertical oscillation (cm)")
+    avg_vert_ratio: Optional[float] = Field(None, description="Average vertical ratio (%)")
+    avg_balance: Optional[float] = Field(None, description="Average ground contact balance left percent")
+    avg_temp: Optional[float] = Field(None, description="Average air temperature (F)")
+    altitude_acclimation_m: Optional[float] = Field(None, description="Altitude acclimation (m); null when unavailable")
+    heat_acclimation_pct: Optional[float] = Field(None, description="Heat acclimation percent")
+    caffeine_2h_mg: Optional[float] = Field(None, description="Caffeine logged in the 2 h before start (mg)")
+    kcal_2h: Optional[float] = Field(None, description="Calories logged in the 2 h before start (kcal)")
+    kcal_12h: Optional[float] = Field(None, description="Calories logged in the 12 h before start (kcal)")
+
+
+class ActivityNutritionSnapshot(BaseModel):
+    """Pre-activity nutrition lookback totals from food.diary_entries."""
+    caffeine_2h_mg: Optional[float] = Field(None, description="Caffeine logged in the 2 h before start (mg)")
+    kcal_2h: Optional[float] = Field(None, description="Calories logged in the 2 h before start (kcal)")
+    kcal_12h: Optional[float] = Field(None, description="Calories logged in the 12 h before start (kcal)")
+
+
+class ActivityBaseline(BaseModel):
+    """A comparison baseline effort (prior, all_time, etc.) for a course."""
+    key: str = Field(..., description="Baseline identifier (e.g. 'prior', 'all_time')")
+    label: str = Field(..., description="Display label (e.g. 'Prior', 'All-time')")
+    activity_id: Optional[int] = Field(None, description="Baseline activity id")
+    start_time_utc: Optional[str] = Field(None, description="Baseline start timestamp (ISO 8601)")
+    metrics: ActivityMetricSnapshot = Field(..., description="Metric snapshot for the baseline effort")
+    mile_splits: List["ActivityMileSplit"] = Field(default_factory=list, description="Per-mile splits for the baseline effort")
+
+
+class ActivityAlignedSeriesPoint(BaseModel):
+    """Single downsampled point aligned by cumulative distance for overlay charts."""
+    distance_m: float = Field(..., description="Cumulative distance (meters)")
+    elevation_m: Optional[float] = Field(None, description="Current effort elevation (m)")
+    heartrate_bpm: Optional[float] = Field(None, description="Current effort heart rate (bpm)")
+    pace_s_per_mi: Optional[float] = Field(None, description="Current effort pace (s/mi)")
+    prior_heartrate_bpm: Optional[float] = Field(None, description="Prior baseline heart rate (bpm)")
+    all_time_heartrate_bpm: Optional[float] = Field(None, description="All-time baseline heart rate (bpm)")
+    prior_pace_s_per_mi: Optional[float] = Field(None, description="Prior baseline pace (s/mi)")
+    all_time_pace_s_per_mi: Optional[float] = Field(None, description="All-time baseline pace (s/mi)")
+
+
+class ActivityMileSplit(BaseModel):
+    """Precomputed or on-demand per-mile split summary."""
+    mile_number: int = Field(..., description="1-based mile index")
+    distance_m: float = Field(..., description="Distance covered in this split (meters)")
+    elapsed_s: Optional[float] = Field(None, description="Elapsed duration for this split (seconds)")
+    pace_s_per_mi: Optional[float] = Field(None, description="Split pace (seconds per mile)")
+    avg_hr: Optional[float] = Field(None, description="Average heart rate for this split (bpm)")
+    elevation_gain_ft: Optional[float] = Field(None, description="Elevation gain in this split (ft)")
+    avg_cadence: Optional[float] = Field(None, description="Average cadence for this split (spm)")
+    avg_stride_length: Optional[float] = Field(None, description="Average stride length for this split (cm)")
+    avg_gct: Optional[float] = Field(None, description="Average ground contact time for this split (ms)")
+    is_partial: bool = Field(False, description="True when the final split is shorter than a full mile")
+
+
+class ActivityEffortPoint(BaseModel):
+    """One distinct effort on a course for the effort distribution chart."""
+    activity_id: int = Field(..., description="Effort activity id")
+    start_time_utc: Optional[str] = Field(None, description="Effort start timestamp (ISO 8601)")
+    elapsed_duration_s: float = Field(..., description="Effort duration in seconds")
+    rank: Optional[int] = Field(None, description="All-time rank on the course (fastest = 1)")
+    is_current: bool = Field(False, description="True when this effort is the displayed activity")
+    is_prior: bool = Field(False, description="True when this effort is the prior baseline")
+    is_all_time: bool = Field(False, description="True when this effort is the all-time best baseline")
+    bucket_minute: Optional[int] = Field(None, description="1-minute histogram bucket floor")
+
+
+class ActivitySearchMatch(BaseModel):
+    """Summary row returned by the Find Matching Activities search modal."""
+    activity_id: int = Field(..., description="Activity identifier")
+    activity_name: Optional[str] = Field(None, description="Activity name")
+    activity_type_name: Optional[str] = Field(None, description="Activity type")
+    start_time_utc: Optional[str] = Field(None, description="Start timestamp (ISO 8601)")
+    distance_mi: Optional[float] = Field(None, description="Activity distance (miles)")
+    elapsed_duration_s: Optional[float] = Field(None, description="Elapsed duration (seconds)")
+    avg_hr: Optional[float] = Field(None, description="Average heart rate (bpm)")
+    elevation_gain_ft: Optional[float] = Field(None, description="Total elevation gain (ft)")
+    course_name: Optional[str] = Field(None, description="Matched course name, when any")
+    segment_id: Optional[int] = Field(None, description="Matched course segment id, when any")
+
+
 class ActivityReport(BaseModel):
     """Full report for a single activity."""
     activity_id: int = Field(..., description="The resolved activity id (footer caption)")
@@ -226,6 +331,33 @@ class ActivityReport(BaseModel):
         ..., description="Chart series (elevation/heartrate) keyed by cumulative distance"
     )
     course_path: List[List[float]] = Field(..., description="Simplified course path as [lon, lat] pairs")
+    is_first_attempt: bool = Field(
+        False, description="True when the activity has no prior comparable course effort"
+    )
+    has_gps: bool = Field(
+        True, description="True when GPS path coordinates are available for this activity"
+    )
+    metrics: Optional[ActivityMetricSnapshot] = Field(
+        None, description="Unified metric snapshot for the displayed activity"
+    )
+    baselines: Dict[str, Optional[ActivityBaseline]] = Field(
+        default_factory=dict, description="Comparison baselines keyed by 'prior' and 'all_time'"
+    )
+    aligned_series: List[ActivityAlignedSeriesPoint] = Field(
+        default_factory=list, description="Distance-aligned overlay series for charts"
+    )
+    effort_distribution: List[ActivityEffortPoint] = Field(
+        default_factory=list, description="Distinct course efforts for the distribution chart"
+    )
+    mile_splits: List[ActivityMileSplit] = Field(
+        default_factory=list, description="Per-mile split summaries for the displayed activity"
+    )
+    nutrition: Optional[ActivityNutritionSnapshot] = Field(
+        None, description="Pre-activity nutrition lookback snapshot"
+    )
+    comparable_history: List[ActivityMetricSnapshot] = Field(
+        default_factory=list, description="Comparable historical efforts for scorecard spread stats"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,8 @@ import {
 } from './types/activity-processing';
 import {
   ActivityReport,
+  ActivitySearchMatch,
+  ActivitySearchQuery,
 } from './types/activity-report';
 import {
   Leaderboard,
@@ -672,6 +674,20 @@ export const API = {
         `/api/activities/report${activityId != null ? `?activity_id=${activityId}` : ''}`,
       ),
     /**
+     * Search newest-first matching activities filtered by type and distance range (miles).
+     */
+    searchMatchingActivities: (query: ActivitySearchQuery = {}) => {
+      const params = new URLSearchParams();
+      if (query.activity_type) params.set("activity_type", query.activity_type);
+      if (query.min_distance_mi != null) params.set("min_distance_mi", String(query.min_distance_mi));
+      if (query.max_distance_mi != null) params.set("max_distance_mi", String(query.max_distance_mi));
+      if (query.limit != null) params.set("limit", String(query.limit));
+      const qs = params.toString();
+      return fetchAPI<ActivitySearchMatch[]>(
+        `/api/activities/search${qs ? `?${qs}` : ""}`,
+      );
+    },
+    /**
      * Fetch the filterable segment/course list for the Leaderboards page (009-002).
      */
     getLeaderboardSegments: (query: SegmentListQuery) => {
@@ -690,6 +706,35 @@ export const API = {
      */
     getLeaderboard: (segmentId: number) =>
       fetchAPI<Leaderboard>(`/api/activities/leaderboard/${segmentId}`),
+    /**
+     * Find the closest unmatched, unrejected course for an activity.
+     */
+    getCourseMatchCandidate: (activityId: number) =>
+      fetchAPI<{
+        found: boolean;
+        candidate: {
+          segment_id: number;
+          segment_name: string;
+          course_distance_m: number;
+          activity_distance_m: number;
+          hausdorff_m: number;
+          start_dist_m: number;
+          end_dist_m: number;
+        } | null;
+      }>(`/api/activities/${activityId}/course-match/candidate`),
+    /**
+     * Confirm or reject a manual course rematch candidate for an activity.
+     */
+    respondCourseMatch: (activityId: number, segmentId: number, approved: boolean) =>
+      fetchAPI<{
+        approved: boolean;
+        activity_id: number;
+        segment_id: number;
+        segment_name: string;
+      }>(`/api/activities/${activityId}/course-match/respond`, {
+        method: "POST",
+        body: JSON.stringify({ segment_id: segmentId, approved }),
+      }),
     /**
      * Queue background post-processing for a specific activity.
      */

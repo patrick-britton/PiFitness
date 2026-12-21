@@ -122,6 +122,7 @@ class DevHubApp:
             ("Prep Dev Env", lambda: self._start_action("prep_dev_env"), ACCENT),
             ("Launch Local Env", lambda: self._start_action("launch_local_env"), ACCENT),
             ("Open App (:3000)", self._open_local_app, CARD),
+            ("Open UAT Form", self._open_uat_form, CARD),
             ("Stop Local Services", self._stop_local_services_action, CARD),
             ("Migrate to Test", lambda: self._start_action("migrate_to_test"), ACCENT),
             ("Merge & Deploy PRD", self._confirm_merge_prd, WARN),
@@ -148,7 +149,7 @@ class DevHubApp:
                 cursor="hand2",
             )
             btn.pack(fill=tk.X, padx=8, pady=3)
-            if label not in ("Open App (:3000)", "Stop Local Services"):
+            if label not in ("Open App (:3000)", "Open UAT Form", "Stop Local Services"):
                 self.action_buttons.append(btn)
 
         # Right panel: Gate/Input bar + Log Console
@@ -373,6 +374,31 @@ class DevHubApp:
     def _open_local_app(self) -> None:
         webbrowser.open("http://localhost:3000")
 
+    def _open_uat_form(self) -> None:
+        def _worker() -> None:
+            url = "http://localhost:8760/uat"
+            if not dev_hub.is_port_open(8760):
+                self.ui_queue.put(("log", ("Starting DevHub web server on :8760 for UAT Form...", "info")))
+                proc = subprocess.Popen(
+                    [str(dev_hub.PYTHON), str(dev_hub.REPO_ROOT / "tools" / "workflow" / "dev_hub.py"), "--no-browser"],
+                    cwd=str(dev_hub.REPO_ROOT),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    **dev_hub._silent_subprocess_kwargs(),
+                )
+                dev_hub.BACKGROUND_PROCS.append(proc)
+                for _ in range(20):
+                    if dev_hub.is_http_healthy("http://127.0.0.1:8760/uat", timeout=1.0):
+                        break
+                    time.sleep(0.25)
+            webbrowser.open(url)
+            self.ui_queue.put(("log", (f"Opened UAT Form at {url}", "ok")))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _confirm_merge_prd(self) -> None:
         if messagebox.askyesno(
             "Confirm Merge & Deploy PRD",
@@ -510,6 +536,10 @@ class DevHubApp:
                         log_fn("Git merge to main completed! Running PRD bootstrapper...", "ok")
                         ok, msg = _run_cmd(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(dev_hub.BOOTSTRAP_PS1), "-Environment", "prd"])
                 elif action == "launch_local_env":
+                    log_fn("Checking local DEV database migrations...")
+                    mig_ok, _ = dev_hub.apply_local_dev_migrations(log_fn)
+                    if not mig_ok:
+                        log_fn("Continuing launch despite migration warning.", "warn")
                     if dev_hub.is_port_open(8000) or dev_hub.is_port_open(3000) or any(p.poll() is None for p in dev_hub.BACKGROUND_PROCS):
                         dev_hub.stop_local_services((8000, 3000), log_fn)
                     be_proc = subprocess.Popen(
