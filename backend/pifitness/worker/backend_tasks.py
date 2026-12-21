@@ -234,7 +234,8 @@ def _clone_dump_to_test(dump_path: str):
 
     Called by backup_database() immediately after the nightly PRD dump succeeds.
     Skips silently when TEST env vars are absent (non-PRD environments).
-    Clone failure is logged but does NOT raise — the backup task already succeeded.
+    Clone failure is logged AND re-raised so Task #5 fails loudly (the backup
+    dump itself has already completed and been logged before this runs).
 
     Required env vars (add to prd.env):
         TEST_PG_HOST, TEST_PG_PORT, TEST_PG_USER, TEST_PG_PASSWORD,
@@ -260,7 +261,7 @@ def _clone_dump_to_test(dump_path: str):
     test_user     = os.getenv("TEST_PG_USER")
     test_pw       = os.getenv("TEST_PG_PASSWORD", "")
     test_db       = os.getenv("TEST_PG_DB")
-    state_file    = Path(os.getenv("TEST_STATE_FILE"))
+    raw_state_file = (os.getenv("TEST_STATE_FILE") or "").strip()
     prd_host      = os.getenv("PG_HOST")
     prd_port      = os.getenv("PG_PORT")
     prd_db        = os.getenv("PG_DB")
@@ -268,6 +269,12 @@ def _clone_dump_to_test(dump_path: str):
     backup_dir    = Path(dump_path).parent
 
     try:
+        if not raw_state_file or "#" in raw_state_file or any(ch.isspace() for ch in raw_state_file):
+            raise ValueError(
+                f"Invalid TEST_STATE_FILE={raw_state_file!r} (empty or contains inline comment/whitespace)"
+            )
+        state_file = Path(raw_state_file)
+
         # --- Safety: refuse if TEST connection targets PRD ------------------
         same_server = (test_host == prd_host and str(test_port) == str(prd_port))
         if same_server and test_db == prd_db:
@@ -373,7 +380,7 @@ def _clone_dump_to_test(dump_path: str):
         log_app_event(cat="TEST Clone",
                       desc="FAILED — STATE_FILE left dirty; next bootstrap will restore",
                       err=str(e))
-        # Do not re-raise: backup_database() already succeeded.
+        raise RuntimeError(f"TEST Clone failed (backup dump already succeeded): {e}") from e
 
 
 def run_health_checks():

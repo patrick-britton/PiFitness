@@ -13,7 +13,7 @@ Features:
 4. Launch Local Environment (backend uvicorn + frontend next dev) & open http://localhost:3000
 5. Launch Bootstrapper (deploy/run-bootstrap.ps1)
 6. Merge to Main & Deploy (git checkout main, pull, merge --no-ff, push, checkout feature-test) + Launch Bootstrapper
-7. Complete Feature (move .features/descriptions & designs_active to zz_feature_archive + refresh_dev.ps1)
+7. Complete Feature (move .features/descriptions & designs_active to zz_feature_archive, clear .features/design_reference + refresh_dev.ps1)
 
 Usage:
     python tools/workflow/dev_hub.py
@@ -52,6 +52,7 @@ HTML_PATH = WORKFLOW_DIR / "dev_hub.html"
 GATE_STATE_FILE = REPO_ROOT / ".features" / "devhub_gate.json"
 DESCRIPTIONS_DIR = REPO_ROOT / ".features" / "descriptions"
 DESIGNS_ACTIVE_DIR = REPO_ROOT / ".features" / "designs_active"
+DESIGN_REFERENCE_DIR = REPO_ROOT / ".features" / "design_reference"
 ARCHIVE_DIR = REPO_ROOT / "zz_feature_archive"
 REFRESH_DEV_PS1 = REPO_ROOT / "tools" / "refresh_dev.ps1"
 BOOTSTRAP_PS1 = REPO_ROOT / "deploy" / "run-bootstrap.ps1"
@@ -600,6 +601,20 @@ def archive_feature_files() -> list[str]:
     return moved
 
 
+def clear_design_reference_files() -> list[str]:
+    """Delete all files inside .features/design_reference without removing the folder."""
+    deleted: list[str] = []
+    if not DESIGN_REFERENCE_DIR.is_dir():
+        return deleted
+
+    for file_path in list(DESIGN_REFERENCE_DIR.iterdir()):
+        if file_path.is_file() and file_path.name != ".gitkeep":
+            file_path.unlink()
+            deleted.append(file_path.name)
+
+    return deleted
+
+
 def inject_devhub_link(html_bytes: bytes, current_title: str) -> bytes:
     """Inject a small, subtle 'Back to DevHub' banner button into the integrated forms."""
     pill = (
@@ -1114,7 +1129,20 @@ class DevHubHandler(BaseHTTPRequestHandler):
                     finish(False, f"Archiving failed: {e}")
                     return
 
-                log("\nStep 2: Refreshing DEV environment (tools/refresh_dev.ps1) ...", "heading")
+                log("\nStep 2: Clearing files in .features/design_reference/ ...")
+                try:
+                    deleted = clear_design_reference_files()
+                    if deleted:
+                        for item in deleted:
+                            log(f"  Deleted: {item}", "ok")
+                    else:
+                        log("  No design reference files found to delete.", "warn")
+                except Exception as e:
+                    log(f"Failed to clear design_reference files: {e}", "error")
+                    finish(False, f"Clearing design_reference failed: {e}")
+                    return
+
+                log("\nStep 3: Refreshing DEV environment (tools/refresh_dev.ps1) ...", "heading")
                 cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(REFRESH_DEV_PS1)]
                 self._run_streaming_cmd(cmd, log, finish)
                 return

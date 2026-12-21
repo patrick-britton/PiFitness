@@ -25,4 +25,4 @@ TimeoutStopSec=30
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=read-only
-ReadWritePaths=@APP_DIR@ /home/god/Documents/PiFitness_Local /home/god/Documents/DB_Backups
+ReadWritePaths=@APP_DIR@ /home/god/Documents/PiFitness_Local /home/god/Documents/DB_Backups /home/god/.config/pifitness

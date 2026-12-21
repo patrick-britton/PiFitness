@@ -343,7 +343,9 @@ def extract_load_flatten(cd, td, aid=None):
     api_fn = td.get('api_function_name', '')
     if api_fn in ('playlist_items', 'current_user_playlists'):
         if not validate_playlist_payload(json_data, td):
-            return (f"Playlist payload validation failed (api_function_name={api_fn})", cd)
+            val_err = f"Playlist payload validation failed (api_function_name={api_fn})"
+            archive_import_json(json_data, td, 'failure', val_err)
+            return (val_err, cd)
 
     print(f"Loading data for Task #{td.get('task_id')}: {td.get('task_name')}")
     t0 = start_timer()
@@ -357,6 +359,7 @@ def extract_load_flatten(cd, td, aid=None):
                       data_event='Load')
     except Exception as e:
         error_msg = f"Load Failure: {str(e)}"
+        archive_import_json(json_data, td, 'failure', error_msg)
         log_app_event(cat=f"Task #{td.get('task_id')}: {td.get('task_name')}",
                       desc=f"Failed Load",
                       exec_time=elapsed_ms(t0),
@@ -367,6 +370,10 @@ def extract_load_flatten(cd, td, aid=None):
 
     t0 = start_timer()
     flatten_failure = execute_sproc(d=td, sproc_type='flatten')
+    if flatten_failure:
+        archive_import_json(json_data, td, 'failure', flatten_failure)
+    else:
+        archive_import_json(json_data, td, 'success')
 
     return flatten_failure, cd
 
@@ -762,3 +769,58 @@ def json_loading(json_data, d):
     cur.close()
     conn.close()
     return
+
+
+def archive_import_json(json_data, td, outcome, error_text=None):
+    """Best-effort archive of the latest success/failure JSON payload per task.
+
+    Upserts into staging.api_import_archive keyed by (task_id, outcome) so each
+    import/flatten task retains at most one 'success' blob and one 'failure'
+    blob with timestamps. Never raises, so it cannot mask the primary task result.
+    """
+    task_id = (td or {}).get("task_id")
+    if task_id is None or outcome not in ("success", "failure") or json_data is None:
+        return
+
+    pages = json_data if isinstance(json_data, (list, tuple)) else [json_data]
+    try:
+        payload_json = json.dumps(list(pages))
+        conn, cur = con_cur()
+        try:
+            cur.execute(
+                """
+                INSERT INTO staging.api_import_archive (
+                    task_id, outcome, task_name, api_function_name,
+                    captured_at_utc, payload, payload_pages, error_text
+                )
+                VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP, %s::jsonb, %s, %s)
+                ON CONFLICT (task_id, outcome) DO UPDATE SET
+                    task_name         = EXCLUDED.task_name,
+                    api_function_name = EXCLUDED.api_function_name,
+                    captured_at_utc   = EXCLUDED.captured_at_utc,
+                    payload           = EXCLUDED.payload,
+                    payload_pages     = EXCLUDED.payload_pages,
+                    error_text        = EXCLUDED.error_text;
+                """,
+                (
+                    task_id,
+                    outcome,
+                    (td or {}).get("task_name"),
+                    (td or {}).get("api_function_name"),
+                    payload_json,
+                    len(pages),
+                    error_text,
+                ),
+            )
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+    except Exception as e:
+        log_app_event(
+            cat=f"Task #{task_id}: {(td or {}).get('task_name')}",
+            desc=f"JSON Archive Warning ({outcome})",
+            err=str(e),
+            task_id=task_id,
+            data_event="Archive",
+        )

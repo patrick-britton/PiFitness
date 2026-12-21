@@ -511,6 +511,13 @@ class DevHubApp:
                     moved = dev_hub.archive_feature_files()
                     for item in moved:
                         log_fn(f"  Archived: {item}", "ok")
+                    log_fn("Clearing files in .features/design_reference/...", "heading")
+                    deleted = dev_hub.clear_design_reference_files()
+                    if deleted:
+                        for item in deleted:
+                            log_fn(f"  Deleted: {item}", "ok")
+                    else:
+                        log_fn("  No design reference files found to delete.", "warn")
                     ok, msg = _run_cmd(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(dev_hub.REFRESH_DEV_PS1)])
                 elif action == "merge_to_prd":
                     git_steps = [
