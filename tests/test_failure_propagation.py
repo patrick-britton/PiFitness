@@ -387,3 +387,114 @@ def test_execute_sproc_does_not_reconcile(monkeypatch):
         {'task_id': 7, 'task_name': 'T',
          'flatten_sproc': 'activities.noop()'}, 'flatten') is None
     assert calls == []
+
+
+@pytest.mark.regression
+def test_clone_dump_to_test_rejects_comment_in_state_file_and_raises(monkeypatch, tmp_path):
+    """_clone_dump_to_test rejects inline comments/whitespace in TEST_STATE_FILE
+    and raises RuntimeError after logging so Task #5 fails loudly.
+    """
+    from pifitness.worker import backend_tasks
+
+    events = []
+    monkeypatch.setattr(backend_tasks, 'log_app_event', lambda **kw: events.append(kw))
+    monkeypatch.setenv('TEST_PG_HOST', 'localhost')
+    monkeypatch.setenv('TEST_PG_PORT', '15432')
+    monkeypatch.setenv('TEST_PG_USER', 'test_user')
+    monkeypatch.setenv('TEST_PG_PASSWORD', 'pw')
+    monkeypatch.setenv('TEST_PG_DB', 'pifitness_test')
+    monkeypatch.setenv('TEST_STATE_FILE', '/home/god/.config/pifitness/test_db.state   # must match test.tmp')
+    monkeypatch.setenv('PG_HOST', 'localhost')
+    monkeypatch.setenv('PG_PORT', '15432')
+    monkeypatch.setenv('PG_DB', 'pifitness_dev')
+    monkeypatch.setenv('PG_USER', 'dev')
+
+    dump = tmp_path / 'prd.dump'
+    dump.write_bytes(b'x')
+
+    with pytest.raises(RuntimeError, match='TEST Clone failed'):
+        backend_tasks._clone_dump_to_test(str(dump))
+
+    assert any(
+        ev.get('cat') == 'TEST Clone' and 'Invalid TEST_STATE_FILE' in (ev.get('err') or '')
+        for ev in events
+    )
+
+
+@pytest.mark.regression
+def test_archive_import_json_upserts_and_swallows_errors(monkeypatch):
+    """archive_import_json writes the full payload keyed by (task_id, outcome)
+    and logs a warning instead of raising if archiving fails.
+    """
+    executed = []
+
+    class _FakeCur:
+        def execute(self, sql, params):
+            executed.append((sql, params))
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def commit(self):
+            pass
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ute, 'con_cur', lambda: (_FakeConn(), _FakeCur()))
+    events = []
+    monkeypatch.setattr(ute, 'log_app_event', lambda **kw: events.append(kw))
+
+    td = {'task_id': 17, 'task_name': 'Playlist Header Sync', 'api_function_name': 'current_user_playlists'}
+    ute.archive_import_json([{'items': [1, 2]}, {'items': [3]}], td, 'failure', 'incomplete payload')
+
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert 'staging.api_import_archive' in sql
+    assert 'ON CONFLICT (task_id, outcome) DO UPDATE' in sql
+    assert params[0] == 17
+    assert params[1] == 'failure'
+    assert params[5] == 2
+    assert params[6] == 'incomplete payload'
+    assert events == []
+
+    def _boom():
+        raise RuntimeError('db down')
+
+    monkeypatch.setattr(ute, 'con_cur', _boom)
+    ute.archive_import_json([{'items': []}], td, 'success')
+    assert len(events) == 1
+    assert 'JSON Archive Warning (success)' in events[0]['desc']
+
+
+@pytest.mark.regression
+def test_extract_load_flatten_archives_success_and_failure(monkeypatch):
+    """extract_load_flatten archives payload on flatten success and failure."""
+    import pifitness.worker.json_extractors as je
+
+    archived = []
+    monkeypatch.setattr(ute, 'log_app_event', _noop)
+    monkeypatch.setattr(ute, 'json_loading', lambda data, td: None)
+    monkeypatch.setattr(
+        ute, 'archive_import_json',
+        lambda data, td, outcome, error_text=None: archived.append((outcome, len(data), error_text))
+    )
+    monkeypatch.setattr(je, 'fake_extract', lambda client=None, td=None: [{'items': [{'id': 'a' * 22}]}], raising=False)
+
+    td = {
+        'task_id': 99,
+        'task_name': 'Test Import',
+        'api_service_name': 'Spotify',
+        'api_function_name': 'other_fn',
+        'python_extraction_function': 'fake_extract',
+        'flatten_sproc': 'staging.noop()',
+    }
+
+    monkeypatch.setattr(ute, 'execute_sproc', lambda d, sproc_type: 'sproc boom')
+    fail_msg, _ = ute.extract_load_flatten({'client': object()}, td)
+    assert fail_msg == 'sproc boom'
+    assert archived[-1] == ('failure', 1, 'sproc boom')
+
+    monkeypatch.setattr(ute, 'execute_sproc', lambda d, sproc_type: None)
+    fail_msg, _ = ute.extract_load_flatten({'client': object()}, td)
+    assert fail_msg is None
+    assert archived[-1] == ('success', 1, None)
