@@ -122,6 +122,25 @@ Do not edit by hand. Regenerate with python tools/db/schema_map.py.
 - `idx_large_table_loc_point_dist`: CREATE INDEX idx_large_table_loc_point_dist ON activities.activity_details_distance USING gist (loc_point)
 - `idx_loc_point_grid_dist`: CREATE INDEX idx_loc_point_grid_dist ON activities.activity_details_distance USING gist (grid_5m_00_id)
 
+### activities.activity_mile_splits (TABLE)
+| column | type | nullable |
+|---|---|---|
+| activity_id | bigint | NO |
+| mile_index | integer | NO |
+| distance_m | numeric | NO |
+| elapsed_s | numeric | NO |
+| pace_s_per_mi | numeric | YES |
+| avg_hr | numeric | YES |
+| is_partial | boolean | NO |
+| updated_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `activity_id` -> `activities.activities.activity_id` (activity_mile_splits_activity_id_fkey)
+
+**Indexes:**
+- `activity_mile_splits_pkey`: CREATE UNIQUE INDEX activity_mile_splits_pkey ON activities.activity_mile_splits USING btree (activity_id, mile_index)
+- `ix_activity_mile_splits_activity`: CREATE INDEX ix_activity_mile_splits_activity ON activities.activity_mile_splits USING btree (activity_id, mile_index)
+
 ### activities.activity_processing_queue (TABLE)
 | column | type | nullable |
 |---|---|---|
@@ -130,6 +149,20 @@ Do not edit by hand. Regenerate with python tools/db/schema_map.py.
 
 **Indexes:**
 - `activity_processing_queue_pkey`: CREATE UNIQUE INDEX activity_processing_queue_pkey ON activities.activity_processing_queue USING btree (activity_id)
+
+### activities.activity_report_cache (TABLE)
+| column | type | nullable |
+|---|---|---|
+| activity_id | bigint | NO |
+| series_json | jsonb | NO |
+| nutrition_json | jsonb | NO |
+| updated_at | timestamp with time zone | NO |
+
+**Foreign keys:**
+- `activity_id` -> `activities.activities.activity_id` (activity_report_cache_activity_id_fkey)
+
+**Indexes:**
+- `activity_report_cache_pkey`: CREATE UNIQUE INDEX activity_report_cache_pkey ON activities.activity_report_cache USING btree (activity_id)
 
 ### activities.activity_resampled_1m (TABLE)
 | column | type | nullable |

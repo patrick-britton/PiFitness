@@ -23,9 +23,59 @@ def _unwrap_spotify_client(sp: Any) -> Any:
     return client
 
 
+def get_isrc_canonical_map(isrcs: list[str] | set[str]) -> dict[str, str]:
+    """Return {original_isrc: mapped_isrc} for valid mappings in music.isrc_swaps."""
+    unique_isrcs = [i for i in set(isrcs) if i]
+    if not unique_isrcs:
+        return {}
+    rows = sql_to_dict(
+        """
+        SELECT original_isrc, mapped_isrc
+        FROM music.isrc_swaps
+        WHERE valid_mapping = TRUE
+          AND original_isrc = ANY(%s)
+          AND mapped_isrc IS NOT NULL
+        """,
+        params=(unique_isrcs,),
+    ) or []
+    return {
+        row["original_isrc"]: row["mapped_isrc"]
+        for row in rows
+        if row.get("original_isrc") and row.get("mapped_isrc")
+    }
+
+
+def get_best_track_id_map(isrcs: list[str] | set[str]) -> dict[str, str]:
+    """Return {canonical_isrc: best_track_id} from music.vw_best_track_id."""
+    unique_isrcs = [i for i in set(isrcs) if i]
+    if not unique_isrcs:
+        return {}
+    rows = sql_to_dict(
+        """
+        SELECT isrc, best_track_id
+        FROM music.vw_best_track_id
+        WHERE isrc = ANY(%s)
+          AND best_track_id IS NOT NULL
+        """,
+        params=(unique_isrcs,),
+    ) or []
+    return {
+        row["isrc"]: row["best_track_id"]
+        for row in rows
+        if row.get("isrc") and row.get("best_track_id")
+    }
+
+
+def _canonicalize_isrc(isrc: str | None, canonical_map: dict[str, str]) -> str | None:
+    """Map an ISRC to its canonical value when present in canonical_map."""
+    if not isrc:
+        return None
+    return canonical_map.get(isrc, isrc)
+
+
 def _get_excluded_isrcs(playlist_id: str) -> set[str]:
-    """Return ISRCs already on the playlist, excluded, or previously decided."""
-    excluded = set(get_playlist_isrcs(playlist_id))
+    """Return canonical ISRCs already on the playlist, excluded, or previously decided."""
+    raw_excluded = set(get_playlist_isrcs(playlist_id))
 
     exclusion_rows = sql_to_dict(
         """
@@ -35,7 +85,7 @@ def _get_excluded_isrcs(playlist_id: str) -> set[str]:
         """,
         params=(playlist_id,),
     ) or []
-    excluded.update(row["isrc"] for row in exclusion_rows if row.get("isrc"))
+    raw_excluded.update(row["isrc"] for row in exclusion_rows if row.get("isrc"))
 
     decision_rows = sql_to_dict(
         """
@@ -45,8 +95,10 @@ def _get_excluded_isrcs(playlist_id: str) -> set[str]:
         """,
         params=(playlist_id,),
     ) or []
-    excluded.update(row["isrc"] for row in decision_rows if row.get("isrc"))
-    return excluded
+    raw_excluded.update(row["isrc"] for row in decision_rows if row.get("isrc"))
+
+    canonical_map = get_isrc_canonical_map(raw_excluded)
+    return {canonical_map.get(isrc, isrc) for isrc in raw_excluded if isrc}
 
 
 def _get_playlist_seeds(playlist_id: str) -> tuple[list[str], list[str]]:
@@ -460,14 +512,15 @@ def collect_candidates_for_playlist(
     raw_candidates = _fetch_similar_track_candidates(seed_track_ids)
     raw_candidates.extend(_fetch_similar_artist_candidates(seed_artist_ids, client))
 
+    stubs = [stub for raw in raw_candidates if (stub := _to_candidate_stub(raw)) is not None]
+    canonical_map = get_isrc_canonical_map({s["isrc"] for s in stubs if s.get("isrc")})
+
     deduped: dict[str, dict[str, Any]] = {}
 
-    for raw in raw_candidates:
-        stub = _to_candidate_stub(raw)
-        if stub is None:
-            continue
-
-        isrc = stub.get("isrc")
+    for stub in stubs:
+        isrc = _canonicalize_isrc(stub.get("isrc"), canonical_map)
+        if isrc:
+            stub["isrc"] = isrc
         if isrc and isrc in excluded_isrcs:
             continue
 
