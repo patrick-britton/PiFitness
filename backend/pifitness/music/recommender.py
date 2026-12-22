@@ -12,6 +12,8 @@ from pifitness.music.functions import ensure_playlist_relationships, playlist_up
 from pifitness.music.rec_candidates import (
     _get_excluded_isrcs,
     collect_candidates_for_playlist,
+    get_best_track_id_map,
+    get_isrc_canonical_map,
     resolve_candidate_spotify,
 )
 
@@ -207,6 +209,10 @@ def refresh_all_recommendations(
                 if resolved is None:
                     continue
                 isrc = resolved["isrc"]
+                if needs_lookup:
+                    canonical_map = get_isrc_canonical_map([isrc])
+                    isrc = canonical_map.get(isrc, isrc)
+                    resolved["isrc"] = isrc
                 if isrc in excluded_isrcs or isrc in seen_isrcs:
                     continue
                 seen_isrcs.add(isrc)
@@ -215,6 +221,15 @@ def refresh_all_recommendations(
             if not top_candidates:
                 summary["playlists_without_candidates"] += 1
                 continue
+
+            best_track_map = get_best_track_id_map(
+                [c["isrc"] for c in top_candidates if c.get("isrc")]
+            )
+            for cand in top_candidates:
+                best_tid = best_track_map.get(cand["isrc"])
+                if best_tid:
+                    cand["track_id"] = best_tid
+                    cand["track_uri"] = f"spotify:track:{best_tid}"
 
             _persist_recommendations(playlist_id, top_candidates)
 
