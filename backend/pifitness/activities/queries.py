@@ -289,7 +289,7 @@ def get_activity_course_path(activity_id: int) -> List[List[float]]:
         FROM activities.activities
         WHERE activity_id = %s AND activity_path IS NOT NULL
     """
-    row = one_sql_result(sql, (0.0001, activity_id))
+    row = one_sql_result(sql, (0.00002, activity_id))
     if not row:
         return []
     try:

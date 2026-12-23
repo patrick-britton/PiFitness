@@ -1,102 +1,60 @@
 {
-  "feature_id": "feat-recent-activity-unified-compare",
-  "title": "Recent Activity: Unified Comparison Screen",
-  "generated_at": "2026-12-21",
+  "feature_id": "feat-leaderboard-revamp",
+  "title": "leaderboard revamp",
+  "generated_at": "2026-12-22",
   "acceptance_criteria": [
     {
       "id": "AC-1",
-      "text": "Open a run on the Recent Activity screen -> all stats from the five Leaders types appear on one scrolling page with no type dropdowns or tabs required (covers B1)",
-      "auto": "npx tsc --noEmit",
+      "text": "Open `/activities/leaderboards` on phone portrait (360x740 and 448x875) -> each segment/course is a single two-line row with no horizontal scroll, progress bars are gone, and long names truncate with an ellipsis (covers B1, B4, B6)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-2",
-      "text": "View the top header -> shows course/activity name, date and time, prev/next/refresh/search buttons, and three verdict pills (Δ Prior, Δ Best, course rank with gold/silver/bronze medals for ranks 1–3, plain rank for 4+) (covers B2)",
-      "auto": "npx tsc --noEmit",
+      "text": "Inspect line 1 of rows for current-year and prior-year efforts -> name and last effort date appear on one line; date uses short form (`Dec 20`) and earlier years include the year (covers B2)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-3",
-      "text": "Tap the magnifying glass in the header -> \"Find matching activities\" modal opens with Type chips, Min/Max distance (mi) inputs defaulting to ±0.5 mi around the current run, and newest-first matches; tapping a match loads that run (covers B2)",
-      "auto": "npx tsc --noEmit",
+      "text": "Inspect line 2 across multiple rows -> distance, green elevation gain in meters (`↑ 310 m`), and effort count align consistently in the same positions on every row (covers B3)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-4",
-      "text": "View the hero card at 360×740 and 448×875 -> route map thumbnail on left (when GPS exists) and 2×2 tiles (Time, Pace/mi, Avg HR, Elevation gain) each showing value plus P (vs Prior) and B (vs All-time) deltas (covers B3)",
-      "auto": "npx tsc --noEmit",
+      "text": "Tap anywhere on a segment/course row -> that segment's or course's leaderboard view opens (covers B5)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-5",
-      "text": "Tap baseline chips (Prior, Best cycle, Best 365, All-time; default All-time) -> HR overlay, Speed/Fitness/Efficiency card, and Scorecard update in place with no navigation or reload; hero tiles, Segments, All metrics, and Mile splits keep showing Prior and All-time (covers B4)",
-      "auto": "npx tsc --noEmit",
+      "text": "View the filter area on phone portrait (and adapted on desktop/landscape) -> Search input and `Filters` button share one row with activity type pills directly below; `Kind` (defaulting to `Course`), `Min Distance`, and `Reset` live inside the collapsible `Filters` drawer (covers B7)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-6",
-      "text": "View the Speed, Fitness, Efficiency card -> shows Speed % (0–100% track), Fitness (VO2 max & resting HR deltas), Efficiency % with raw EF caption, and a one-line plain-language summary (covers B5)",
-      "auto": "npx tsc --noEmit",
+      "text": "Scroll to the bottom of the Leaderboards list on 360x740 and 448x875 -> the bottom navigation bar never covers the last row (covers B8)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-7",
-      "text": "View the Scorecard -> centered diverging bars for Pace, Efficiency, Avg HR, Cadence, Stride, GCT, and Weight on one shared typical-variation axis (percent fallback when <8 runs), overflow chevrons for clamped values, and true native value + delta labels (covers B6)",
-      "auto": "npx tsc --noEmit",
+      "text": "Select a segment/course (including one `< 1 mi` and one `>= 1 mi`) -> opens in the Recent Activity report layout with segment name and last attempt date at the top, comparisons defaulted to prior attempt, no segments container, mile splits hidden when `< 1 mi`, smoother course outline (`0.00002` tolerance), and tapping the header course outline opens the race view for the latest attempt vs the active baseline (covers B9)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-8",
-      "text": "View the Segments card -> shows whole-course summary row then each sub-segment with rank (medals for 1–3), shared-scale Δ Prior bar, Δ Prior, and Δ Best; tapping a row opens the embedded leaderboard (covers B7)",
-      "auto": "npx tsc --noEmit",
+      "text": "Open a report or leaderboard entry for a day with no direct resting HR row -> resting HR displays the most recent prior valid daily calculation instead of blank/none (covers B10)",
+      "auto": "C:\\users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/queries.py",
       "done": false
     },
     {
       "id": "AC-9",
-      "text": "Scroll to All metrics -> six grouped HTML tables with header scopes (Performance, Running form, Conditions, Fitness and body, Load and recovery, Nutrition: Caffeine last 2 h, Calories last 2 h, Calories last 12 h) showing This run, Δ Prior, Δ All-time (covers B8)",
-      "auto": "npx tsc --noEmit",
-      "done": false
-    },
-    {
-      "id": "AC-10",
-      "text": "Inspect deltas and missing values across all cards -> blue (`#6cb2ff`) is better, orange (`#ff9f5a`) is worse, gray is neutral/within band; true minus `−` always shown; null shows `–`, unrecorded sensor shows `n/a`; every number displays its unit (covers B9)",
-      "auto": "npx tsc --noEmit",
-      "done": false
-    },
-    {
-      "id": "AC-11",
-      "text": "View the HR and elevation chart -> this run's HR (15 s rolling median) with selected baseline HR as faint dashed overlay lined up by distance (mi), elevation fill in bottom third, median/max lines, ~150-point shared distance grid (covers B10)",
-      "auto": "python -m py_compile backend/pifitness/activities/router.py",
-      "done": false
-    },
-    {
-      "id": "AC-12",
-      "text": "View the Effort distribution chart and tap a block -> horizontal axis grouped in 1-minute buckets of overall time, with stacked distinct efforts per bucket (fastest effort lowest); only the displayed activity is colored; tapping a block shows which run it is (date, time, HR) (covers B11)",
-      "auto": "npx tsc --noEmit",
-      "done": false
-    },
-    {
-      "id": "AC-13",
-      "text": "View Mile splits at bottom of page -> Pace, HR, Δ Prior, Δ All-time per mile (partial last mile allowed) plus Avg row, highlighting fastest and slowest miles, precomputed from `activity_details_distance` during activity processing / leaderboard updates (covers B12)",
-      "auto": "python -m py_compile backend/pifitness/activities/queries.py",
-      "done": false
-    },
-    {
-      "id": "AC-14",
-      "text": "Inspect all charts at 360×740 and 448×875 -> nice domains, minimum spans/floors, clamped outliers with overflow markers, and legible tick density (covers B13)",
-      "auto": "npx tsc --noEmit",
-      "done": false
-    },
-    {
-      "id": "AC-15",
-      "text": "Check known glitches -> no duplicate Gap, explicit \"segment rank\" vs \"all-time rank\" labels, unchanged values render gray (not red), and stuck Load % / Altitude acclimation values are fixed or displayed as `–` (covers B14)",
-      "auto": "npx tsc --noEmit",
-      "done": false
-    },
-    {
-      "id": "AC-16",
-      "text": "Open a first attempt and a no-GPS/treadmill run -> first attempt hides all Δ UI; no-GPS hides map, segments, and distance overlay if no distance records; missing values render `–` without broken charts (covers B15)",
-      "auto": "npx tsc --noEmit",
+      "text": "Load `/activities/leaderboards` and a drilled-in segment report -> pages respond quickly without running slow per-request heart-rate backfill (covers B11)",
+      "auto": "C:\\users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/router.py",
       "done": false
     }
   ]

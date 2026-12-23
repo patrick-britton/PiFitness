@@ -707,6 +707,11 @@ export const API = {
     getLeaderboard: (segmentId: number) =>
       fetchAPI<Leaderboard>(`/api/activities/leaderboard/${segmentId}`),
     /**
+     * Fetch the ActivityReport-compatible payload for a segment/course's latest effort.
+     */
+    getSegmentReport: (segmentId: number) =>
+      fetchAPI<ActivityReport>(`/api/activities/leaderboard/${segmentId}/report`),
+    /**
      * Find the closest unmatched, unrejected course for an activity.
      */
     getCourseMatchCandidate: (activityId: number) =>
