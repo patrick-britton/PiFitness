@@ -33,6 +33,8 @@ export interface HeroCardProps {
   report: ActivityReport;
   /** Optional callback if map rendering encounters an error. */
   onMapError?: (error: Error) => void;
+  /** Optional click handler for the course outline chart to launch a race view. */
+  onCourseOutlineClick?: () => void;
 }
 
 export interface BaselineChipsProps {
@@ -171,7 +173,11 @@ function ElevationSparkline({ report }: { report: ActivityReport }): React.JSX.E
  * with distance underneath) and a 2×2 metric grid on the right (Time, Pace/mi,
  * Avg HR with P/B deltas, and Elevation gain with embedded sparkline and no deltas).
  */
-export function HeroCard({ report, onMapError }: HeroCardProps): React.JSX.Element {
+export function HeroCard({
+  report,
+  onMapError,
+  onCourseOutlineClick,
+}: HeroCardProps): React.JSX.Element {
   void onMapError;
   const hasGps =
     report.has_gps !== false &&
@@ -219,9 +225,21 @@ export function HeroCard({ report, onMapError }: HeroCardProps): React.JSX.Eleme
       <div className={hasGps ? 'grid grid-cols-[104px_1fr] gap-2.5 sm:grid-cols-[128px_1fr]' : 'block'}>
         {hasGps ? (
           <div className="flex flex-col items-center justify-between py-1">
-            <div className="h-[118px] w-full">
-              <CoursePathChart path={report.course_path} />
-            </div>
+            {onCourseOutlineClick ? (
+              <button
+                type="button"
+                onClick={onCourseOutlineClick}
+                aria-label="Open race view for this course"
+                title="Open race view"
+                className="group h-[118px] w-full cursor-pointer rounded-lg transition-colors hover:bg-[#26334f]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#58a6ff]"
+              >
+                <CoursePathChart path={report.course_path} />
+              </button>
+            ) : (
+              <div className="h-[118px] w-full">
+                <CoursePathChart path={report.course_path} />
+              </div>
+            )}
             {distanceLabel ? (
               <span className="mt-1 text-base font-bold text-[#e8edf5] tabular-nums">
                 {distanceLabel}

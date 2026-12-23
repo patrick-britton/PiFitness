@@ -23,6 +23,8 @@ export interface MetricAndSplitTablesProps {
   report: ActivityReport;
   /** When false (default), renders only the Mile splits card because metric groups are blended into ScorecardCard. */
   showMetricTables?: boolean;
+  /** When true, omits the Mile splits card when report.header.distance_mi < 1. */
+  hideSplitsUnderOneMile?: boolean;
 }
 
 function resolveCurrentSnapshot(report: ActivityReport): ActivityMetricSnapshot {
@@ -91,6 +93,7 @@ function renderMetricDelta(
 export function MetricAndSplitTables({
   report,
   showMetricTables = false,
+  hideSplitsUnderOneMile = false,
 }: MetricAndSplitTablesProps): React.JSX.Element {
   const isFirstAttempt = Boolean(report.is_first_attempt);
   const current = useMemo(() => resolveCurrentSnapshot(report), [report]);
@@ -233,7 +236,7 @@ export function MetricAndSplitTables({
       ) : null}
 
       {/* Mile splits table */}
-      {currentSplits.length > 0 ? (
+      {currentSplits.length > 0 && (!hideSplitsUnderOneMile || report.header.distance_mi >= 1) ? (
         <section
           className="overflow-hidden rounded-[14px] border border-[#2c3a55] bg-[#1c2740]"
           aria-label="Mile splits comparison table"
