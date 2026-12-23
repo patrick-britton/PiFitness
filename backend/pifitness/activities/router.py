@@ -27,6 +27,7 @@ from pifitness.activities.queries import (
     get_activity_report_efforts,
     get_activity_report_charts,
     get_activity_course_path,
+    get_segment_effort_slice,
     get_activity_mile_splits,
     get_activity_report_cache,
     get_course_comparison_baselines,
@@ -875,37 +876,68 @@ def _assemble_activity_report(
     override_course_segment_id: Optional[int] = None,
     override_course_name: Optional[str] = None,
     override_is_course: Optional[bool] = None,
+    segment_slice: Optional[dict] = None,
+    segment_row: Optional[dict] = None,
 ) -> ActivityReport:
     """Assemble an ActivityReport payload for one qualifying activity."""
     activity_type_name = str(target.get('activity_type_name') or '')
     is_runish = 'run' in activity_type_name.lower()
 
-    chart_rows = get_activity_report_charts(resolved_id) or []
-    course_path = get_activity_course_path(resolved_id) or []
+    if segment_slice is not None:
+        chart_rows = []
+        course_path = segment_slice.get('path_coords') or []
+    else:
+        chart_rows = get_activity_report_charts(resolved_id) or []
+        course_path = get_activity_course_path(resolved_id) or []
 
     effort_rows = get_activity_report_efforts(resolved_id) or []
     effort_rows = [r for r in effort_rows if r.get('segment_id') is not None]
     course_row = next((r for r in effort_rows if r.get('is_course')), None)
 
-    distance_mi = _safe_float(target.get('distance_mi'))
-    distance_mi = distance_mi if distance_mi is not None else 0.0
-    total_time_raw = _safe_float(target.get('duration_elapsed_s'))
+    if segment_slice is not None:
+        distance_m = _safe_float_default(segment_slice.get('distance_m'), 0.0)
+        distance_mi = _safe_float(segment_row.get('distance_mi') if segment_row else None)
+        if distance_mi is None:
+            distance_mi = round(distance_m / 1609.344, 2) if distance_m > 0 else 0.0
+        distance_display = f"{distance_mi:.2f} mi"
+        total_time_raw = _safe_float(segment_row.get('elapsed_duration_s') if segment_row else None)
+        total_time_text = _format_total_time(total_time_raw)
+        total_time_display = total_time_text
+        pace_text = _format_pace(distance_mi, total_time_raw)
+        raw_pace_str = segment_row.get('pace_str') if segment_row else None
+        pace_display = str(raw_pace_str) if raw_pace_str is not None else pace_text
+        elevation_m_gain = _safe_float(segment_slice.get('elevation_m_gain'))
+        hr_median = _safe_float(segment_row.get('avg_hr') if segment_row else None)
+        hr_max = _safe_float(segment_row.get('max_hr') if segment_row else None)
+    else:
+        distance_mi = _safe_float(target.get('distance_mi'))
+        distance_mi = distance_mi if distance_mi is not None else 0.0
+        distance_m = _safe_float_default(target.get('distance_m'), 0.0)
+        distance_display = str(target.get('distance_display') or '')
+        total_time_raw = _safe_float(target.get('duration_elapsed_s'))
+        total_time_text = _format_total_time(total_time_raw)
+        total_time_display = str(target.get('total_time_display') or '')
+        pace_text = _format_pace(distance_mi, total_time_raw)
+        pace_display = str(target.get('pace_display') or '')
+        elevation_m_gain = _safe_float(target.get('elevation_m_gain'))
+        hr_median = _safe_float(target.get('hr_median'))
+        hr_max = _safe_float(target.get('hr_maximum'))
 
     header = ActivityReportHeader(
         start_utc=str(target['start_time_utc']) if target.get('start_time_utc') is not None else '',
         distance_mi=distance_mi,
-        distance_display=str(target.get('distance_display') or ''),
-        elevation_m_gain=_safe_float(target.get('elevation_m_gain')),
+        distance_display=distance_display,
+        elevation_m_gain=elevation_m_gain,
         total_time_s=_safe_float_default(total_time_raw, 0.0),
-        total_time_text=_format_total_time(total_time_raw),
-        total_time_display=str(target.get('total_time_display') or ''),
-        pace_text=_format_pace(distance_mi, total_time_raw),
-        pace_display=str(target.get('pace_display') or ''),
-        hr_median=_safe_float(target.get('hr_median')),
-        hr_max=_safe_float(target.get('hr_maximum')),
+        total_time_text=total_time_text,
+        total_time_display=total_time_display,
+        pace_text=pace_text,
+        pace_display=pace_display,
+        hr_median=hr_median,
+        hr_max=hr_max,
         activity_name=override_course_name if override_course_name else target.get('activity_name'),
         activity_type_name=activity_type_name,
-        distance_m=_safe_float_default(target.get('distance_m'), 0.0),
+        distance_m=distance_m,
     )
 
     nav = ActivityReportNav(
@@ -969,22 +1001,40 @@ def _assemble_activity_report(
             avg_vert_ratio=_metric('avg_vert_ratio', 'prior10_avg_vert_ratio'),
         )
 
-    charts = ActivityReportCharts(
-        elevation=[
-            ActivityElevationPoint(
-                distance_m=_safe_float_default(r.get('distance_m'), 0.0),
-                elevation_m=_safe_float_default(r.get('elevation_m'), 0.0),
-            )
-            for r in chart_rows
-        ],
-        heartrate=[
-            ActivityHeartratePoint(
-                distance_m=_safe_float_default(r.get('distance_m'), 0.0),
-                heartrate_bpm=_safe_float(r.get('heartrate_bpm')),
-            )
-            for r in chart_rows
-        ],
-    )
+    if segment_slice is not None:
+        charts = ActivityReportCharts(
+            elevation=[
+                ActivityElevationPoint(
+                    distance_m=_safe_float_default(r.get('distance_m'), 0.0),
+                    elevation_m=_safe_float_default(r.get('elevation_m'), 0.0),
+                )
+                for r in (segment_slice.get('elevation') or [])
+            ],
+            heartrate=[
+                ActivityHeartratePoint(
+                    distance_m=_safe_float_default(r.get('distance_m'), 0.0),
+                    heartrate_bpm=_safe_float(r.get('heartrate_bpm')),
+                )
+                for r in (segment_slice.get('heartrate') or [])
+            ],
+        )
+    else:
+        charts = ActivityReportCharts(
+            elevation=[
+                ActivityElevationPoint(
+                    distance_m=_safe_float_default(r.get('distance_m'), 0.0),
+                    elevation_m=_safe_float_default(r.get('elevation_m'), 0.0),
+                )
+                for r in chart_rows
+            ],
+            heartrate=[
+                ActivityHeartratePoint(
+                    distance_m=_safe_float_default(r.get('distance_m'), 0.0),
+                    heartrate_bpm=_safe_float(r.get('heartrate_bpm')),
+                )
+                for r in chart_rows
+            ],
+        )
 
     safe_path: list = []
     for pt in course_path:
@@ -993,11 +1043,14 @@ def _assemble_activity_report(
         except (TypeError, ValueError, IndexError):
             continue
 
-    try:
-        raw_splits = get_activity_mile_splits(resolved_id) or []
-    except Exception:
-        raw_splits = []
-    mile_splits = _map_mile_splits(raw_splits)
+    if segment_slice is not None:
+        mile_splits = []
+    else:
+        try:
+            raw_splits = get_activity_mile_splits(resolved_id) or []
+        except Exception:
+            raw_splits = []
+        mile_splits = _map_mile_splits(raw_splits)
 
     current_cache = get_activity_report_cache(resolved_id) or {}
     raw_nutrition = current_cache.get('nutrition') or {}
@@ -1006,16 +1059,18 @@ def _assemble_activity_report(
         kcal_2h=_safe_float(raw_nutrition.get('kcal_2h')),
         kcal_12h=_safe_float(raw_nutrition.get('kcal_12h')),
     )
-    current_series = current_cache.get('series') or chart_rows
+    if segment_slice is not None:
+        current_series = segment_slice.get('series') or []
+    else:
+        current_series = current_cache.get('series') or chart_rows
 
-    elevation_m_gain = _safe_float(target.get('elevation_m_gain'))
     current_metrics = _row_to_metric_snapshot(
         {
             'activity_id': resolved_id,
             'start_time_utc': target.get('start_time_utc'),
             'elapsed_duration_s': total_time_raw,
-            'avg_hr': target.get('hr_median'),
-            'max_hr': target.get('hr_maximum'),
+            'avg_hr': hr_median,
+            'max_hr': hr_max,
         },
         elevation_gain_m=elevation_m_gain,
         nutrition=raw_nutrition,
@@ -1057,13 +1112,16 @@ def _assemble_activity_report(
             base_id = _safe_int(row.get('activity_id'))
             base_cache = get_activity_report_cache(base_id) if base_id is not None else None
             base_nutrition = (base_cache or {}).get('nutrition') if base_cache else None
-            if key == 'prior' and base_cache:
-                prior_series = base_cache.get('series') or []
-            if key == 'all_time' and base_cache:
-                all_time_series = base_cache.get('series') or []
-            try:
-                base_splits = _map_mile_splits(get_activity_mile_splits(base_id)) if base_id is not None else []
-            except Exception:
+            if segment_slice is None:
+                if key == 'prior' and base_cache:
+                    prior_series = base_cache.get('series') or []
+                if key == 'all_time' and base_cache:
+                    all_time_series = base_cache.get('series') or []
+                try:
+                    base_splits = _map_mile_splits(get_activity_mile_splits(base_id)) if base_id is not None else []
+                except Exception:
+                    base_splits = []
+            else:
                 base_splits = []
             baselines[key] = ActivityBaseline(
                 key=key,
@@ -1386,12 +1444,20 @@ async def get_segment_report(segment_id: int):
                 detail=f"No qualifying activity for latest effort activity_id={latest_activity_id}",
             )
 
+        segment_slice = None
+        if not is_course:
+            start_pt = _safe_float_default(latest_row.get('activity_start_point'), 0.0)
+            end_pt = _safe_float_default(latest_row.get('activity_end_point'), 0.0)
+            segment_slice = get_segment_effort_slice(latest_activity_id, start_pt, end_pt)
+
         report = _assemble_activity_report(
             latest_activity_id,
             target,
             override_course_segment_id=segment_id,
             override_course_name=segment_name,
             override_is_course=is_course,
+            segment_slice=segment_slice,
+            segment_row=latest_row if segment_slice is not None else None,
         )
 
         replay_by_activity: dict[int, dict[str, int]] = {}

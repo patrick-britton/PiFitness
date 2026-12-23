@@ -270,6 +270,92 @@ def get_activity_report_charts(activity_id: int) -> List[Dict[str, Any]]:
     ]
 
 
+def get_segment_effort_slice(
+    activity_id: int,
+    start_m: float,
+    end_m: float,
+) -> Dict[str, Any]:
+    """
+    Slice route coordinates, elevation, and heart rate for one segment effort.
+
+    Reads activities.activity_details restricted to [start_m, end_m] (distance_mm
+    in meters) ordered by ts_utc so non-course segment reports render only the
+    segment slice rather than the full parent activity.
+    """
+    sql = """
+        SELECT
+            longitude,
+            latitude,
+            elevation_m,
+            heartrate_bpm,
+            distance_mm
+        FROM activities.activity_details
+        WHERE activity_id = %s
+          AND distance_mm IS NOT NULL
+          AND distance_mm / 1000.0 >= %s
+          AND distance_mm / 1000.0 <= %s
+        ORDER BY ts_utc ASC
+    """
+    rows = sql_to_dict(sql, (activity_id, float(start_m), float(end_m))) or []
+
+    path_coords: List[List[float]] = []
+    elevation: List[Dict[str, Any]] = []
+    heartrate: List[Dict[str, Any]] = []
+    series: List[Dict[str, Any]] = []
+
+    min_dist_m: Optional[float] = None
+    max_dist_m: Optional[float] = None
+    elev_gain_m = 0.0
+    prev_elev: Optional[float] = None
+    saw_elev = False
+
+    for r in rows:
+        lon = r.get("longitude")
+        lat = r.get("latitude")
+        if lon is not None and lat is not None:
+            path_coords.append([float(lon), float(lat)])
+
+        dist_m = float(r["distance_mm"]) / 1000.0
+        if min_dist_m is None or dist_m < min_dist_m:
+            min_dist_m = dist_m
+        if max_dist_m is None or dist_m > max_dist_m:
+            max_dist_m = dist_m
+
+        rel_dist_m = round(max(0.0, dist_m - float(start_m)), 1)
+        elev_raw = r.get("elevation_m")
+        hr_raw = r.get("heartrate_bpm")
+        elev_val = float(elev_raw) if elev_raw is not None else None
+        hr_val = float(hr_raw) if hr_raw is not None else None
+
+        if elev_val is not None:
+            saw_elev = True
+            elevation.append({"distance_m": rel_dist_m, "elevation_m": elev_val})
+            if prev_elev is not None and elev_val > prev_elev:
+                elev_gain_m += elev_val - prev_elev
+            prev_elev = elev_val
+
+        heartrate.append({"distance_m": rel_dist_m, "heartrate_bpm": hr_val})
+        series.append({
+            "distance_m": rel_dist_m,
+            "elevation_m": elev_val,
+            "heartrate_bpm": hr_val,
+        })
+
+    if min_dist_m is not None and max_dist_m is not None and max_dist_m >= min_dist_m:
+        distance_m = round(max_dist_m - min_dist_m, 1)
+    else:
+        distance_m = round(max(0.0, float(end_m) - float(start_m)), 1)
+
+    return {
+        "path_coords": path_coords,
+        "elevation": elevation,
+        "heartrate": heartrate,
+        "series": series,
+        "elevation_m_gain": round(elev_gain_m, 1) if saw_elev else None,
+        "distance_m": distance_m,
+    }
+
+
 def get_activity_course_path(activity_id: int) -> List[List[float]]:
     """
     Return the activity's course path as a list of [lon, lat] pairs (009-006, OQ-2/A).
@@ -1937,6 +2023,7 @@ __all__ = [
     'get_activity_report_efforts',
     'get_activity_report_charts',
     'get_activity_course_path',
+    'get_segment_effort_slice',
     'compute_and_store_activity_cache',
     'get_activity_mile_splits',
     'get_activity_report_cache',
