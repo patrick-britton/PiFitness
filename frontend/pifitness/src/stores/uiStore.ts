@@ -30,6 +30,7 @@ interface UIState {
   // Navigation state
   activeModule: NavigationModule;
   activeSubPage: string | null;
+  hideBottomNav: boolean;
 
   // Theme state (synced with next-themes)
   theme: 'light' | 'dark';
@@ -41,6 +42,7 @@ interface UIState {
   // Navigation actions
   setActiveModule: (module: NavigationModule) => void;
   setActiveSubPage: (subPageId: string | null) => void;
+  setHideBottomNav: (hide: boolean) => void;
   syncActiveModuleFromPath: () => void;
   syncActiveSubPageFromPath: () => void;
 
@@ -56,6 +58,7 @@ export const useUIStore = create<UIState>((set) => ({
   // Initial state
   activeModule: 'home',
   activeSubPage: null,
+  hideBottomNav: false,
   theme: 'light',
   colorScheme: 'default',
 
@@ -81,6 +84,13 @@ export const useUIStore = create<UIState>((set) => ({
    */
   setActiveSubPage: (subPageId: string | null) => {
     set({ activeSubPage: subPageId });
+  },
+
+  /**
+   * Transiently hide the portrait bottom nav (e.g. focused cook mode)
+   */
+  setHideBottomNav: (hide: boolean) => {
+    set({ hideBottomNav: hide });
   },
 
   /**

@@ -262,11 +262,15 @@ export interface LogApiEntryRequest {
   result_source?: string;
 }
 
+/** Whether a step timer finishes once or offers one-tap restart. */
+export type TimerMode = "once" | "repeat";
+
 /** One recipe step (cook-mode checks are client-only, no writes). */
 export interface RecipeStep {
   step_no: number;
   instruction: string;
   timer_seconds: number | null;
+  timer_mode?: TimerMode;
   foods: { food_id: number | null; qty: number; unit: string }[];
 }
 
@@ -300,6 +304,7 @@ export interface RecipeStepDetail {
   step_no: number;
   instruction: string;
   timer_seconds: number | null;
+  timer_mode?: TimerMode;
   foods: RecipeIngredient[];
 }
 
@@ -324,11 +329,15 @@ export interface CookFoodCheck {
   unit: string;
 }
 
-/** One running timer as an absolute deadline (survives sleep/screen-off). */
+/** One active timer as an absolute deadline (survives sleep/screen-off). */
 export interface CookTimer {
-  step_no: number;
+  step_no: number | null;
   /** ISO-8601 instant; the countdown derives from it, never a local tick. */
   ends_at: string;
+  id?: string;
+  label?: string;
+  duration_seconds?: number;
+  mode?: TimerMode;
 }
 
 /** PUT body for /recipes/{id}/cook — full replace of the session. */

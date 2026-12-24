@@ -1,18 +1,23 @@
 /**
- * RecipeSteps - 010-005 T07 instructions builder (standalone).
- * One step at a time: instruction text, timer (minutes/seconds inputs,
- * default 1:00, persisted as integer seconds), 0..n ingredient portions
- * drawn from the recipe's own ingredient list (full/partial qty, same
- * ingredient reusable across steps — no exclusivity tracking).
- * Controlled: steps live in the parent (create/edit share it); this owns
- * only the draft form. Token-only classes, 44px targets.
+ * RecipeSteps - focused single-step editor for recipe capture and editing.
+ * Owns its own instruction, ingredient lines (inline qty/unit edit + remove),
+ * "+ Search or scan a food" modal reusing FoodSearchPicker + AmountPicker with
+ * persist-at-pick (POST /api/food/persist), and a None | Once | Repeat timer
+ * toggle. Token-only classes, >=44px touch targets.
  */
 'use client';
 
 import { useCallback, useState } from 'react';
-import type { RecipeStep } from '../../../lib/types/food-contract';
+import { API } from '../../../lib/api-client';
+import type { RecipeStep, TimerMode } from '../../../lib/types/food-contract';
+import AmountPicker, { type Amount } from './AmountPicker';
+import FoodSearchPicker, {
+  defaultAmount,
+  errMsg,
+  type FoodPick,
+} from './FoodSearchPicker';
 import type { SessionIngredient } from './RecipeCreate';
-import { EmptyBox, ErrorBox, Section } from './food-ui';
+import { ErrorBox } from './food-ui';
 
 export const DEFAULT_STEP_SECONDS = 60;
 
@@ -32,267 +37,387 @@ export function partsToSeconds(enabled: boolean, minutes: unknown, seconds: unkn
   return mm * 60 + ss;
 }
 
-/** One draft portion inside the step form. */
-export interface DraftPortion {
-  key: number;
+export interface StepIngredientLine {
   food_id: number;
-  qty: string;
+  name: string;
+  qty: number;
   unit: string;
+  kcalPer100g: number | null;
 }
 
-/** A step draft as held by the form (timer as parts + enable flag). */
-export interface DraftStep {
+export interface EditableRecipeStep {
+  step_no: number;
   instruction: string;
-  timerEnabled: boolean;
-  minutes: string;
-  seconds: string;
-  portions: DraftPortion[];
+  timer_seconds: number | null;
+  timer_mode: TimerMode;
+  foods: StepIngredientLine[];
 }
 
-export const EMPTY_DRAFT: DraftStep = {
-  instruction: '', timerEnabled: false, minutes: '1', seconds: '0', portions: [],
-};
+type TimerChoice = 'none' | 'once' | 'repeat';
 
-let portionKey = 1;
-
-/** Validate + convert a draft into a RecipeStep (step_no assigned by caller). */
-export function draftToStep(draft: DraftStep, stepNo: number): { step?: RecipeStep; error?: string } {
-  const instruction = draft.instruction.trim();
-  if (!instruction) return { error: 'Write the instruction for this step.' };
-  const timer_seconds = partsToSeconds(draft.timerEnabled, draft.minutes, draft.seconds);
-  const foods: RecipeStep['foods'] = [];
-  for (const p of draft.portions) {
-    const qty = Number(p.qty);
-    if (!Number.isFinite(qty) || qty <= 0) return { error: 'Each portion needs a quantity above zero.' };
-    if (!p.unit.trim()) return { error: 'Each portion needs a unit.' };
-    foods.push({ food_id: p.food_id, qty, unit: p.unit.trim() });
-  }
-  return { step: { step_no: stepNo, instruction, timer_seconds, foods } };
+export interface RecipeStepEditorProps {
+  step: EditableRecipeStep;
+  onSave: (step: EditableRecipeStep) => void;
+  onCancel: () => void;
+  onDelete?: () => void;
 }
 
-export default function RecipeSteps({ lines, steps, onChange }: {
-  /** The recipe's own ingredient list — portions are drawn from here. */
+/** Focused single-step editor view used by RecipeCreate and RecipeEdit. */
+export function RecipeStepEditor({ step, onSave, onCancel, onDelete }: RecipeStepEditorProps) {
+  const initialChoice: TimerChoice = step.timer_seconds == null
+    ? 'none'
+    : step.timer_mode === 'repeat'
+      ? 'repeat'
+      : 'once';
+  const initialParts = step.timer_seconds != null
+    ? secondsToParts(step.timer_seconds)
+    : secondsToParts(DEFAULT_STEP_SECONDS);
+
+  const [instruction, setInstruction] = useState(step.instruction);
+  const [foods, setFoods] = useState<StepIngredientLine[]>(step.foods);
+  const [timerChoice, setTimerChoice] = useState<TimerChoice>(initialChoice);
+  const [minutes, setMinutes] = useState(String(initialParts.minutes));
+  const [seconds, setSeconds] = useState(String(initialParts.seconds));
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  // Picker modal state
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [confirmPick, setConfirmPick] = useState<FoodPick | null>(null);
+  const [confirmName, setConfirmName] = useState('');
+  const [confirmAmount, setConfirmAmount] = useState<Amount>({ qty: 100, unit: 'g' });
+  const [persisting, setPersisting] = useState(false);
+  const [persistErr, setPersistErr] = useState<string | null>(null);
+
+  const onPickFood = useCallback((pick: FoodPick) => {
+    const def = defaultAmount(pick);
+    setConfirmPick(pick);
+    setConfirmName(pick.name);
+    setConfirmAmount({ qty: def.qty, unit: def.unit });
+    setPersistErr(null);
+  }, []);
+
+  const addPickedFood = useCallback(async () => {
+    if (!confirmPick || persisting) return;
+    const name = confirmName.trim();
+    const qty = Number(confirmAmount.qty);
+    const unit = String(confirmAmount.unit ?? '').trim();
+    if (!name || !Number.isFinite(qty) || qty <= 0 || !unit) {
+      setPersistErr(!name ? 'Name is required.' : !unit ? 'Unit is required.' : 'Quantity must be above zero.');
+      return;
+    }
+    setPersisting(true);
+    setPersistErr(null);
+    try {
+      let foodId = confirmPick.food_id;
+      if (foodId == null) {
+        if (!confirmPick.payload) {
+          setPersistErr('This pick cannot be saved — pick another result.');
+          return;
+        }
+        const key = confirmPick.payload.provider === 'usda' ? 'usda_payload' : 'off_payload';
+        const res = await API.food.persistApiFood({
+          [key]: { ...confirmPick.payload, name },
+        });
+        foodId = res.food_id;
+      }
+      setFoods((prev) => [
+        ...prev,
+        {
+          food_id: foodId as number,
+          name,
+          qty,
+          unit,
+          kcalPer100g: confirmPick.kcalPer100g,
+        },
+      ]);
+      setConfirmPick(null);
+      setPickerOpen(false);
+    } catch (error) {
+      setPersistErr(errMsg(error));
+    } finally {
+      setPersisting(false);
+    }
+  }, [confirmAmount, confirmName, confirmPick, persisting]);
+
+  const updateFoodQty = useCallback((index: number, raw: string) => {
+    const parsed = Number(raw);
+    setFoods((prev) => prev.map((f, i) => (i === index ? { ...f, qty: parsed } : f)));
+  }, []);
+
+  const updateFoodUnit = useCallback((index: number, unit: string) => {
+    setFoods((prev) => prev.map((f, i) => (i === index ? { ...f, unit } : f)));
+  }, []);
+
+  const removeFood = useCallback((index: number) => {
+    setFoods((prev) => prev.filter((_, i) => i !== index));
+  }, []);
+
+  const handleSave = () => {
+    const trimmed = instruction.trim();
+    if (!trimmed) {
+      setFormErr('Write the instruction for this step.');
+      return;
+    }
+    for (const f of foods) {
+      if (!Number.isFinite(f.qty) || f.qty <= 0) {
+        setFormErr(`Quantity for ${f.name} must be above zero.`);
+        return;
+      }
+      if (!f.unit.trim()) {
+        setFormErr(`Unit for ${f.name} is required.`);
+        return;
+      }
+    }
+    const timerSeconds = partsToSeconds(timerChoice !== 'none', minutes, seconds);
+    if (timerChoice !== 'none' && (timerSeconds == null || timerSeconds <= 0)) {
+      setFormErr('Enter a timer duration above zero seconds.');
+      return;
+    }
+    const timerMode: TimerMode = timerChoice === 'repeat' ? 'repeat' : 'once';
+    setFormErr(null);
+    onSave({
+      step_no: step.step_no,
+      instruction: trimmed,
+      timer_seconds: timerSeconds,
+      timer_mode: timerMode,
+      foods: foods.map((f) => ({ ...f, unit: f.unit.trim() })),
+    });
+  };
+
+  return (
+    <div className="space-y-4" data-testid="recipe-step-editor">
+      <header className="flex items-center justify-between gap-2">
+        <button type="button" onClick={onCancel}
+          className="rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+          ← Back
+        </button>
+        <h2 className="text-base font-semibold text-gray-900 dark:text-white">
+          Step {step.step_no}
+        </h2>
+        {onDelete ? (
+          <button type="button" onClick={onDelete}
+            className="rounded-md border border-red-300 dark:border-red-700 px-3 py-2 min-h-[44px] text-sm font-medium text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
+            Delete
+          </button>
+        ) : (
+          <span className="w-16" aria-hidden="true" />
+        )}
+      </header>
+
+      <div className="space-y-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
+        <label className="block space-y-1">
+          <span className="text-sm font-medium text-gray-700 dark:text-gray-200">Instruction</span>
+          <textarea value={instruction} rows={3}
+            onChange={(e) => setInstruction(e.target.value)}
+            placeholder="e.g. Sear the steak on each side until browned."
+            className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 min-h-[88px] text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </label>
+
+        {/* Step ingredients */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
+              Ingredients ({foods.length})
+            </span>
+          </div>
+
+          {foods.length > 0 && (
+            <ul className="space-y-2" aria-label="Step ingredients">
+              {foods.map((food, idx) => (
+                <li key={`${food.food_id}-${idx}`}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50 p-2.5">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-gray-900 dark:text-white">
+                    {food.name}
+                  </span>
+                  <input type="number" step="any" min={0}
+                    aria-label={`${food.name} quantity`}
+                    value={Number.isFinite(food.qty) ? String(food.qty) : ''}
+                    onChange={(e) => updateFoodQty(idx, e.target.value)}
+                    className="w-20 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-2 py-1.5 min-h-[44px] text-sm text-gray-900 dark:text-white tabular-nums" />
+                  <input type="text"
+                    aria-label={`${food.name} unit`}
+                    value={food.unit}
+                    onChange={(e) => updateFoodUnit(idx, e.target.value)}
+                    className="w-20 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-2 py-1.5 min-h-[44px] text-sm text-gray-900 dark:text-white" />
+                  <button type="button" onClick={() => removeFood(idx)}
+                    aria-label={`Remove ${food.name}`}
+                    className="rounded-md border border-gray-300 dark:border-gray-600 px-2.5 py-1.5 min-h-[44px] text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/50">
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <button type="button"
+            onClick={() => {
+              setConfirmPick(null);
+              setPersistErr(null);
+              setPickerOpen(true);
+            }}
+            className="w-full rounded-lg border border-dashed border-blue-400 dark:border-blue-600 bg-blue-50/50 dark:bg-blue-900/20 px-4 py-3 min-h-[48px] text-sm font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+            + Search or scan a food
+          </button>
+        </div>
+
+        {/* Timer mode toggle */}
+        <div className="space-y-2">
+          <span className="block text-sm font-medium text-gray-700 dark:text-gray-200">Timer</span>
+          <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Timer mode">
+            {(['none', 'once', 'repeat'] as const).map((choice) => {
+              const active = timerChoice === choice;
+              const label = choice === 'none' ? 'None' : choice === 'once' ? 'Once' : 'Repeat';
+              return (
+                <button key={choice} type="button"
+                  role="radio" aria-checked={active}
+                  onClick={() => setTimerChoice(choice)}
+                  className={`rounded-md border px-3 py-2 min-h-[44px] text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    active
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50'
+                  }`}>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          {timerChoice !== 'none' && (
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-gray-600 dark:text-gray-300">Minutes</span>
+                <input type="number" inputMode="numeric" min={0} step={1} value={minutes}
+                  onChange={(e) => setMinutes(e.target.value)}
+                  className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white" />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-gray-600 dark:text-gray-300">Seconds</span>
+                <input type="number" inputMode="numeric" min={0} max={59} step={1} value={seconds}
+                  onChange={(e) => setSeconds(e.target.value)}
+                  className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white" />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {formErr != null && <ErrorBox label={`Step ${step.step_no}`} message={formErr} />}
+
+        <div className="flex gap-2 pt-1">
+          <button type="button" onClick={onCancel}
+            className="flex-1 rounded-lg border border-gray-300 dark:border-gray-600 px-4 py-3 min-h-[48px] text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50">
+            Cancel
+          </button>
+          <button type="button" onClick={handleSave}
+            className="flex-1 rounded-lg bg-blue-600 hover:bg-blue-700 px-4 py-3 min-h-[48px] text-sm font-semibold text-white">
+            Save step
+          </button>
+        </div>
+      </div>
+
+      {/* Food search / scan modal */}
+      {pickerOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4"
+          role="dialog" aria-modal="true" aria-label="Search or scan a food">
+          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl sm:rounded-xl bg-white dark:bg-gray-800 p-4 shadow-xl space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-semibold text-gray-900 dark:text-white">
+                {confirmPick ? 'Add ingredient' : 'Search or scan a food'}
+              </h3>
+              <button type="button"
+                onClick={() => {
+                  if (confirmPick) {
+                    setConfirmPick(null);
+                    setPersistErr(null);
+                  } else {
+                    setPickerOpen(false);
+                  }
+                }}
+                className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-1.5 min-h-[44px] text-sm text-gray-700 dark:text-gray-200">
+                {confirmPick ? 'Back' : 'Close'}
+              </button>
+            </div>
+
+            {confirmPick ? (
+              <div className="space-y-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-gray-600 dark:text-gray-300">Name</span>
+                  <input type="text" value={confirmName}
+                    onChange={(e) => setConfirmName(e.target.value)}
+                    className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white" />
+                </label>
+                <div className="space-y-1">
+                  <span className="block text-xs font-medium text-gray-600 dark:text-gray-300">Amount</span>
+                  <AmountPicker
+                    value={confirmAmount}
+                    onChange={setConfirmAmount}
+                    extraUnit={confirmPick.recipe_serving_unit ?? undefined}
+                  />
+                </div>
+                {persistErr != null && <ErrorBox label="Ingredient" message={persistErr} />}
+                <div className="flex gap-2 pt-1">
+                  <button type="button" disabled={persisting}
+                    onClick={() => { setConfirmPick(null); setPersistErr(null); }}
+                    className="flex-1 rounded-md border border-gray-300 dark:border-gray-600 px-4 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-200 disabled:opacity-50">
+                    Cancel
+                  </button>
+                  <button type="button" disabled={persisting}
+                    onClick={() => void addPickedFood()}
+                    className="flex-1 rounded-md bg-blue-600 hover:bg-blue-700 px-4 py-2 min-h-[44px] text-sm font-semibold text-white disabled:opacity-50">
+                    {persisting ? 'Saving…' : 'Add to step'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <FoodSearchPicker onPick={onPickFood} />
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Compatibility default wrapper for existing callers until RecipeCreate migrates. */
+export default function RecipeSteps({ steps, onChange }: {
   lines: SessionIngredient[];
   steps: RecipeStep[];
   onChange: (steps: RecipeStep[]) => void;
 }) {
-  const [draft, setDraft] = useState<DraftStep>(EMPTY_DRAFT);
-  const [editing, setEditing] = useState<number | null>(null);
-  const [formErr, setFormErr] = useState<string | null>(null);
-  const [attachId, setAttachId] = useState('');
-  const [attachQty, setAttachQty] = useState('1');
-  const [attachUnit, setAttachUnit] = useState('');
-
-  const resetDraft = useCallback(() => {
-    setDraft(EMPTY_DRAFT);
-    setEditing(null);
-    setFormErr(null);
-    setAttachId('');
-    setAttachQty('1');
-    setAttachUnit('');
-  }, []);
-
-  const addPortion = useCallback(() => {
-    const line = lines.find((l) => String(l.food_id) === attachId);
-    if (!line) {
-      setFormErr(lines.length === 0
-        ? 'Add ingredients to the recipe first.'
-        : 'Pick an ingredient to attach.');
-      return;
-    }
-    const qty = Number(attachQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setFormErr('Portion quantity must be above zero.');
-      return;
-    }
-    const unit = (attachUnit.trim() || line.unit).trim();
-    if (!unit) {
-      setFormErr('Portion needs a unit.');
-      return;
-    }
-    setFormErr(null);
-    setDraft((d) => ({
-      ...d,
-      portions: [...d.portions, { key: portionKey++, food_id: line.food_id, qty: String(qty), unit }],
-    }));
-  }, [attachId, attachQty, attachUnit, lines]);
-
-  const removePortion = useCallback((key: number) => {
-    setDraft((d) => ({ ...d, portions: d.portions.filter((p) => p.key !== key) }));
-  }, []);
-
-  const submitStep = useCallback(() => {
-    const { step, error } = draftToStep(draft, editing ?? steps.length + 1);
-    if (!step) {
-      setFormErr(error ?? 'This step is not ready yet.');
-      return;
-    }
-    if (editing != null) {
-      onChange(steps.map((s) => (s.step_no === editing ? step : s)));
-    } else {
-      onChange([...steps, step]);
-    }
-    resetDraft();
-  }, [draft, editing, steps, onChange, resetDraft]);
-
-  const startEdit = useCallback((s: RecipeStep) => {
-    const parts = s.timer_seconds != null ? secondsToParts(s.timer_seconds) : { minutes: 1, seconds: 0 };
-    setEditing(s.step_no);
-    setFormErr(null);
-    setDraft({
-      instruction: s.instruction,
-      timerEnabled: s.timer_seconds != null,
-      minutes: String(parts.minutes),
-      seconds: String(parts.seconds),
-      portions: s.foods.map((f) => ({
-        key: portionKey++, food_id: f.food_id ?? 0, qty: String(f.qty), unit: f.unit,
-      })),
-    });
-    setAttachId('');
-    setAttachQty('1');
-    setAttachUnit('');
-  }, []);
-
-  const removeStep = useCallback((stepNo: number) => {
-    onChange(steps.filter((s) => s.step_no !== stepNo)
-      .map((s, i) => ({ ...s, step_no: i + 1 })));
-    if (editing === stepNo) resetDraft();
-  }, [steps, onChange, editing, resetDraft]);
-
-  const nameOf = (foodId: number) =>
-    lines.find((l) => l.food_id === foodId)?.name ?? `Ingredient #${foodId}`;
-
-  const timerLabel = (t: number | null) =>
-    t == null ? 'No timer' : t >= 60 ? `${Math.floor(t / 60)}m ${t % 60}s` : `${t}s`;
-
+  const [active, setActive] = useState<EditableRecipeStep | null>(null);
+  if (active) {
+    return (
+      <RecipeStepEditor
+        step={active}
+        onCancel={() => setActive(null)}
+        onSave={(saved) => {
+          const mapped: RecipeStep = {
+            step_no: saved.step_no,
+            instruction: saved.instruction,
+            timer_seconds: saved.timer_seconds,
+            timer_mode: saved.timer_mode,
+            foods: saved.foods.map((f) => ({ food_id: f.food_id, qty: f.qty, unit: f.unit })),
+          };
+          const exists = steps.some((s) => s.step_no === saved.step_no);
+          onChange(exists
+            ? steps.map((s) => (s.step_no === saved.step_no ? mapped : s))
+            : [...steps, mapped]);
+          setActive(null);
+        }}
+      />
+    );
+  }
   return (
-    <div className="space-y-4" data-testid="recipe-steps">
-      <Section title={`Steps (${steps.length})`}>
-        {steps.length === 0 ? (
-          <EmptyBox title="Steps" message="No steps yet - add the first one below. Saving without steps stays available." />
-        ) : (
-          <ol className="space-y-1.5" aria-label="Recipe steps">
-            {steps.map((s) => (
-              <li key={s.step_no}
-                className="flex w-full items-center justify-between gap-2 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2.5 min-h-[44px] text-sm">
-                <span className="min-w-0">
-                  <span className="block font-medium text-gray-900 dark:text-white">Step {s.step_no}: {s.instruction}</span>
-                  <span className="text-xs text-gray-500 dark:text-gray-400">
-                    {timerLabel(s.timer_seconds)}
-                    {s.foods.length > 0 && ` - ${s.foods.map((f) => `${f.qty} ${f.unit} ${nameOf(f.food_id ?? 0)}`).join(', ')}`}
-                  </span>
-                </span>
-                <span className="flex shrink-0 gap-1">
-                  <button type="button" onClick={() => startEdit(s)} aria-label={`Edit step ${s.step_no}`}
-                    className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-                    Edit
-                  </button>
-                  <button type="button" onClick={() => removeStep(s.step_no)} aria-label={`Remove step ${s.step_no}`}
-                    className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-                    Remove
-                  </button>
-                </span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </Section>
-      <Section title={editing != null ? `Edit step ${editing}` : `Add step ${steps.length + 1}`}>
-        <div className="space-y-3">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-200" htmlFor="recipe-step-text">Instruction</label>
-            <textarea id="recipe-step-text" value={draft.instruction} rows={2}
-              onChange={(e) => setDraft((d) => ({ ...d, instruction: e.target.value }))}
-              placeholder="e.g. Whisk the oats into the milk."
-              className="mt-1 w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white" />
-          </div>
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200 min-h-[44px]">
-              <input type="checkbox" checked={draft.timerEnabled}
-                onChange={(e) => setDraft((d) => ({ ...d, timerEnabled: e.target.checked }))}
-                className="h-5 w-5" />
-              Timer
-            </label>
-            {draft.timerEnabled && (
-              <>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-200" htmlFor="recipe-step-min">Minutes</label>
-                  <input id="recipe-step-min" type="number" min={0} step={1} value={draft.minutes}
-                    onChange={(e) => setDraft((d) => ({ ...d, minutes: e.target.value }))}
-                    className="mt-1 w-20 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-200" htmlFor="recipe-step-sec">Seconds</label>
-                  <input id="recipe-step-sec" type="number" min={0} max={59} step={1} value={draft.seconds}
-                    onChange={(e) => setDraft((d) => ({ ...d, seconds: e.target.value }))}
-                    className="mt-1 w-20 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white" />
-                </div>
-              </>
-            )}
-          </div>
-          <div>
-            <span className="block text-sm font-medium text-gray-700 dark:text-gray-200" id="recipe-step-attach">Ingredient portions</span>
-            {draft.portions.length > 0 && (
-              <ul className="mt-1 space-y-1" aria-label="Attached portions">
-                {draft.portions.map((p) => (
-                  <li key={p.key} className="flex items-center justify-between gap-2 text-sm">
-                    <span className="text-gray-700 dark:text-gray-200">{p.qty} {p.unit} {nameOf(p.food_id)}</span>
-                    <button type="button" onClick={() => removePortion(p.key)} aria-label={`Remove ${nameOf(p.food_id)} portion`}
-                      className="rounded-md border border-gray-300 dark:border-gray-600 px-2 py-1 min-h-[44px] text-xs text-gray-700 dark:text-gray-300">
-                      Remove
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="mt-1 flex flex-wrap items-end gap-2" role="group" aria-labelledby="recipe-step-attach">
-              <div>
-                <label className="block text-xs text-gray-500 dark:text-gray-400" htmlFor="recipe-attach-pick">Ingredient</label>
-                <select id="recipe-attach-pick" value={attachId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setAttachId(id);
-                    const line = lines.find((l) => String(l.food_id) === id);
-                    if (line) setAttachUnit(line.unit);
-                  }}
-                  className="mt-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white">
-                  <option value="">Pick...</option>
-                  {lines.map((l) => <option key={l.food_id} value={String(l.food_id)}>{l.name} ({l.qty} {l.unit})</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-gray-500 dark:text-gray-400" htmlFor="recipe-attach-qty">Qty</label>
-                <input id="recipe-attach-qty" type="number" min={0} step="any" value={attachQty}
-                  onChange={(e) => setAttachQty(e.target.value)}
-                  className="mt-1 w-20 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white" />
-              </div>
-              <div>
-                <label className="block text-xs text-gray-500 dark:text-gray-400" htmlFor="recipe-attach-unit">Unit</label>
-                <input id="recipe-attach-unit" value={attachUnit} onChange={(e) => setAttachUnit(e.target.value)}
-                  placeholder="g" autoComplete="off"
-                  className="mt-1 w-20 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm text-gray-900 dark:text-white" />
-              </div>
-              <button type="button" onClick={addPortion}
-                className="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-                Attach
-              </button>
-            </div>
-          </div>
-          {formErr != null && <ErrorBox label={editing != null ? `Edit step ${editing}` : 'Add step'} message={formErr} />}
-          <div className="flex gap-2">
-            {editing != null && (
-              <button type="button" onClick={resetDraft}
-                className="rounded-md border border-gray-300 dark:border-gray-600 px-4 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-300">
-                Cancel
-              </button>
-            )}
-            <button type="button" onClick={submitStep}
-              className="rounded-md bg-blue-600 hover:bg-blue-700 px-4 py-2 min-h-[44px] text-sm font-medium text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-              {editing != null ? `Save step ${editing}` : `Add step ${steps.length + 1}`}
-            </button>
-          </div>
-        </div>
-      </Section>
+    <div className="space-y-2" data-testid="recipe-steps">
+      <button type="button"
+        onClick={() => setActive({
+          step_no: steps.length + 1,
+          instruction: '',
+          timer_seconds: null,
+          timer_mode: 'once',
+          foods: [],
+        })}
+        className="w-full rounded-lg border border-dashed border-gray-300 dark:border-gray-600 px-4 py-3 min-h-[48px] text-sm font-medium text-gray-700 dark:text-gray-200">
+        + Add step
+      </button>
     </div>
   );
 }

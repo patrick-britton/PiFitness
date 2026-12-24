@@ -21,7 +21,7 @@ interface LayoutProps {
 
 export default function Layout({ children }: LayoutProps) {
   const { initialize: initializeViewport, setViewport, layoutMode, layoutVariant } = useViewportStore();
-  const { initialize: initializeUI, syncActiveModuleFromPath, syncActiveSubPageFromPath } = useUIStore();
+  const { initialize: initializeUI, syncActiveModuleFromPath, syncActiveSubPageFromPath, hideBottomNav } = useUIStore();
   const pathname = usePathname();
   // Kiosk routes (006-002): the unlisted /beachchanger viewer renders without
   // the app chrome — no sidebar or nav. Every other route is unchanged.
@@ -85,14 +85,14 @@ export default function Layout({ children }: LayoutProps) {
         )}
 
         {/* Main content - add bottom padding on portrait so it clears the pinned nav */}
-        <main className={`flex-1 overflow-auto ${isPortrait && !isKiosk ? 'pb-20' : ''}`}>
+        <main className={`flex-1 overflow-auto ${isPortrait && !isKiosk && !hideBottomNav ? 'pb-20' : ''}`}>
           {children}
         </main>
       </div>
 
       {/* Bottom navigation for portrait - pinned so the OS browser chrome cannot
           push it off-screen, with safe-area padding for the gesture bar */}
-      {!isKiosk && isPortrait && (
+      {!isKiosk && isPortrait && !hideBottomNav && (
         <div className="fixed bottom-0 inset-x-0 z-40 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 pb-[env(safe-area-inset-bottom)]">
           <NavBar showLabels={true} />
         </div>

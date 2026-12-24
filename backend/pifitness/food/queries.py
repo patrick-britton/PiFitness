@@ -774,6 +774,38 @@ def _insert_ingredients(
         raise RuntimeError(f"Failed to store recipe ingredients: {err}")
 
 
+def _normalize_timer_mode(value: Any) -> str:
+    return "repeat" if value == "repeat" else "once"
+
+
+def _normalize_cook_timer(raw: Any, index: int) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    ends_at = raw.get("ends_at")
+    if not isinstance(ends_at, str) or not ends_at:
+        return None
+    step_no = raw.get("step_no")
+    step_no_val = int(step_no) if isinstance(step_no, int) and step_no >= 1 else None
+    raw_id = raw.get("id")
+    timer_id = raw_id if isinstance(raw_id, str) and raw_id else (
+        f"legacy-step-{step_no_val}-{index}" if step_no_val is not None else f"legacy-{index}"
+    )
+    raw_label = raw.get("label")
+    label = raw_label if isinstance(raw_label, str) and raw_label.strip() else (
+        f"Step {step_no_val}" if step_no_val is not None else "Timer"
+    )
+    raw_dur = raw.get("duration_seconds")
+    dur = int(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur >= 0 else None
+    return {
+        "step_no": step_no_val,
+        "ends_at": ends_at,
+        "id": timer_id,
+        "label": label,
+        "duration_seconds": dur,
+        "mode": _normalize_timer_mode(raw.get("mode")),
+    }
+
+
 def _write_recipe_children(
     recipe_id: int, steps: Sequence[Dict[str, Any]],
 ) -> None:
@@ -786,13 +818,15 @@ def _write_recipe_children(
     if err:
         raise RuntimeError(f"Failed to clear recipe steps: {err}")
     for step in steps or []:
+        timer_mode = _normalize_timer_mode(step.get("timer_mode"))
         step_rows = sql_insert_returning(
             """INSERT INTO food.recipe_steps
-                    (recipe_id, step_no, instruction, timer_seconds)
-               VALUES (%s, %s, %s, %s)
+                    (recipe_id, step_no, instruction, timer_seconds, timer_mode)
+               VALUES (%s, %s, %s, %s, %s)
                RETURNING step_id""",
             (recipe_id, step.get("step_no"),
-             step.get("instruction") or "", step.get("timer_seconds")),
+             step.get("instruction") or "", step.get("timer_seconds"),
+             timer_mode),
         )
         if not step_rows:
             continue
@@ -903,7 +937,7 @@ def get_recipe(recipe_id: int) -> Optional[Dict[str, Any]]:
         (recipe_id,),
     )
     steps = sql_to_dict(
-        """SELECT step_no, instruction, timer_seconds
+        """SELECT step_no, instruction, timer_seconds, timer_mode
              FROM food.recipe_steps
             WHERE recipe_id = %s
             ORDER BY step_no""",
@@ -943,6 +977,7 @@ def get_recipe(recipe_id: int) -> Optional[Dict[str, Any]]:
         "steps": [
             {"step_no": s["step_no"], "instruction": s["instruction"],
              "timer_seconds": s.get("timer_seconds"),
+             "timer_mode": _normalize_timer_mode(s.get("timer_mode")),
              "foods": by_step.get(s["step_no"], [])}
             for s in steps
         ],
@@ -1087,10 +1122,15 @@ def get_cook_state(recipe_id: int) -> Dict[str, Any]:
         return {"recipe_id": recipe_id, "checked_steps": [],
                 "checked_foods": [], "timers": [], "updated_at": None}
     r = rows[0]
+    raw_timers = r.get("timers") or []
+    timers = [
+        t for i, raw in enumerate(raw_timers)
+        if (t := _normalize_cook_timer(raw, i)) is not None
+    ]
     return {"recipe_id": r["recipe_id"],
             "checked_steps": r.get("checked_steps") or [],
             "checked_foods": r.get("checked_foods") or [],
-            "timers": r.get("timers") or [],
+            "timers": timers,
             "updated_at": _iso(r.get("updated_at"))}
 
 
@@ -1131,10 +1171,15 @@ def save_cook_state(
     if not rows:
         raise RuntimeError(f"Failed to store cook state for recipe {recipe_id}.")
     r = rows[0]
+    raw_timers = r.get("timers") or []
+    timers = [
+        t for i, raw in enumerate(raw_timers)
+        if (t := _normalize_cook_timer(raw, i)) is not None
+    ]
     return {"recipe_id": r["recipe_id"],
             "checked_steps": r.get("checked_steps") or [],
             "checked_foods": r.get("checked_foods") or [],
-            "timers": r.get("timers") or [],
+            "timers": timers,
             "updated_at": _iso(r.get("updated_at"))}
 
 

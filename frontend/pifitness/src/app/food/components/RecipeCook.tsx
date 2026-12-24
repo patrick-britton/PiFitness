@@ -1,8 +1,9 @@
 /**
- * RecipeCook - 010-005 T08 cook mode (part 1: helpers + shell).
- * All steps + timers at once; reorder checklist; independent countdowns
- * from server absolute deadlines; red flash until Done; wake-lock;
- * hydrate/persist via cook-state endpoints. Token-only classes, 44px.
+ * RecipeCook - focused step-by-step cook mode.
+ * One step at a time with large instruction text, tappable ingredient rows
+ * (name + qty/unit only), segmented progress bar, next-step preview, Back /
+ * Done-next-step / Finish-recipe navigation, wake-lock, and debounced
+ * full-replace cook-state persistence.
  */
 'use client';
 
@@ -13,9 +14,16 @@ import type {
   CookState,
   CookTimer,
   RecipeDetail,
+  RecipeIngredient,
+  RecipeStepDetail,
+  TimerMode,
 } from '../../../lib/types/food-contract';
-import { useViewportStore } from '../../../stores/viewportStore';
-import { EmptyBox, ErrorBox, LoadingSkeleton, Section } from './food-ui';
+import { useUIStore } from '../../../stores/uiStore';
+import CookTimerDock, {
+  normalizeCookTimer,
+  signedRemainingSeconds,
+} from './CookTimerDock';
+import { ErrorBox, LoadingSkeleton } from './food-ui';
 
 /** Identity of one step-ingredient checkbox — must invert CookFoodCheck exactly. */
 export function foodCheckKey(check: Pick<CookFoodCheck, 'step_no' | 'food_id' | 'unit'>): string {
@@ -39,35 +47,54 @@ function errMsg(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function ingredientKey(item: Pick<RecipeIngredient, 'food_id' | 'unit'>): string {
+  return `${item.food_id ?? 'null'}|${item.unit}`;
+}
+
+function stepShortLabel(stepNo: number, instruction: string): string {
+  const trimmed = instruction.trim();
+  if (!trimmed) return `Step ${stepNo}`;
+  return trimmed.length > 28 ? `${trimmed.slice(0, 27)}…` : trimmed;
+}
+
+function makeTimerId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
 export interface RecipeCookProps {
   recipeId: number;
   onBack: () => void;
-  /** T08 reports completion; T09 owns the edit re-entry + re-sort. */
   onCompleted: () => void;
   onEdit: () => void;
 }
+
 export default function RecipeCook({ recipeId, onBack, onCompleted, onEdit }: RecipeCookProps) {
-  const { layoutVariant } = useViewportStore();
-  const twoCol = layoutVariant === 'desktop' || layoutVariant === 'landscape';
+  const setHideBottomNav = useUIStore((s) => s.setHideBottomNav);
 
   const [detail, setDetail] = useState<RecipeDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const [currentIndex, setCurrentIndex] = useState(0);
   const [checkedSteps, setCheckedSteps] = useState<number[]>([]);
   const [checkedFoods, setCheckedFoods] = useState<CookFoodCheck[]>([]);
   const [timers, setTimers] = useState<CookTimer[]>([]);
-  /** Steps whose timer the user cleared with Done — never auto-restarted. */
-  const [cleared, setCleared] = useState<number[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [completing, setCompleting] = useState(false);
-  /** T09: confirm-no-undo — completing bumps times_prepared and clears cook state. */
   const [confirmComplete, setConfirmComplete] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const stateRef = useRef({ checkedSteps, checkedFoods, timers });
   stateRef.current = { checkedSteps, checkedFoods, timers };
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Hide portrait bottom nav while actively cooking; restore on unmount.
+  useEffect(() => {
+    setHideBottomNav(true);
+    return () => {
+      setHideBottomNav(false);
+    };
+  }, [setHideBottomNav]);
 
   // Hydrate: recipe detail + persisted session (empty lists = no session).
   useEffect(() => {
@@ -84,7 +111,18 @@ export default function RecipeCook({ recipeId, onBack, onCompleted, onEdit }: Re
         setDetail(d);
         setCheckedSteps([...s.checked_steps]);
         setCheckedFoods([...s.checked_foods]);
-        setTimers([...s.timers]);
+        const labelMap = new Map<number, string>();
+        for (const st of d.steps) {
+          labelMap.set(st.step_no, stepShortLabel(st.step_no, st.instruction));
+        }
+        setTimers(s.timers.map((t, i) => normalizeCookTimer(t, labelMap, i)));
+        if (d.steps.length > 0) {
+          const done = new Set(s.checked_steps);
+          const firstUnchecked = d.steps.findIndex((st) => !done.has(st.step_no));
+          setCurrentIndex(firstUnchecked >= 0 ? firstUnchecked : d.steps.length - 1);
+        } else {
+          setCurrentIndex(0);
+        }
       } catch (error) {
         if (!live) return;
         setLoadError(errMsg(error));
@@ -151,17 +189,6 @@ export default function RecipeCook({ recipeId, onBack, onCompleted, onEdit }: Re
     };
   }, []);
 
-  const toggleStep = useCallback((stepNo: number) => {
-    const cur = stateRef.current;
-    const on = cur.checkedSteps.includes(stepNo);
-    update({
-      ...cur,
-      checkedSteps: on
-        ? cur.checkedSteps.filter((s) => s !== stepNo)
-        : [...cur.checkedSteps, stepNo],
-    });
-  }, [update]);
-
   const toggleFood = useCallback((check: CookFoodCheck) => {
     const cur = stateRef.current;
     const key = foodCheckKey(check);
@@ -174,39 +201,112 @@ export default function RecipeCook({ recipeId, onBack, onCompleted, onEdit }: Re
     });
   }, [update]);
 
-  const startTimer = useCallback((stepNo: number, seconds: number) => {
+  const startTimer = useCallback((stepNo: number, seconds: number, label: string, mode: TimerMode) => {
     const cur = stateRef.current;
-    const endsAt = new Date(Date.now() + Math.max(1, seconds) * 1000).toISOString();
-    setCleared((prev) => prev.filter((s) => s !== stepNo));
+    const durationSeconds = Math.max(1, Math.round(seconds));
+    const endsAt = new Date(Date.now() + durationSeconds * 1000).toISOString();
+    const nextTimer: CookTimer = {
+      id: makeTimerId(`s${stepNo}`),
+      step_no: stepNo,
+      label,
+      duration_seconds: durationSeconds,
+      mode,
+      ends_at: endsAt,
+    };
+    update({ ...cur, timers: [...cur.timers, nextTimer] });
+  }, [update]);
+
+  const addOneMin = useCallback((id: string) => {
+    const cur = stateRef.current;
+    const now = Date.now();
     update({
       ...cur,
-      timers: [
-        ...cur.timers.filter((t) => t.step_no !== stepNo),
-        { step_no: stepNo, ends_at: endsAt },
-      ],
+      timers: cur.timers.map((t) => {
+        if (t.id !== id) return t;
+        const parsed = Date.parse(t.ends_at);
+        const base = Number.isFinite(parsed) && parsed > now ? parsed : now;
+        return { ...t, ends_at: new Date(base + 60_000).toISOString() };
+      }),
     });
   }, [update]);
 
-  const clearTimer = useCallback((stepNo: number) => {
+  const restartTimer = useCallback((id: string) => {
     const cur = stateRef.current;
-    setCleared((prev) => (prev.includes(stepNo) ? prev : [...prev, stepNo]));
-    update({ ...cur, timers: cur.timers.filter((t) => t.step_no !== stepNo) });
-  }, [update]);
-  const orderedSteps = useMemo(() => {
-    if (!detail) return [];
-    const done = new Set(checkedSteps);
-    // Completed sink to the bottom (relative order kept in each group);
-    // unchecking restores the original position by re-sorting.
-    return [...detail.steps].sort((a, b) => {
-      const da = done.has(a.step_no) ? 1 : 0;
-      const db = done.has(b.step_no) ? 1 : 0;
-      return da - db || a.step_no - b.step_no;
+    const now = Date.now();
+    update({
+      ...cur,
+      timers: cur.timers.map((t) => {
+        if (t.id !== id) return t;
+        const dur = Math.max(1, t.duration_seconds ?? 60);
+        return { ...t, ends_at: new Date(now + dur * 1000).toISOString() };
+      }),
     });
-  }, [detail, checkedSteps]);
+  }, [update]);
 
-  const expired = useMemo(() => timers.filter((t) =>
-    remainingSeconds(t.ends_at, nowMs) <= 0 && !cleared.includes(t.step_no)),
-  [timers, cleared, nowMs]);
+  const dismissTimer = useCallback((id: string) => {
+    const cur = stateRef.current;
+    update({ ...cur, timers: cur.timers.filter((t) => t.id !== id) });
+  }, [update]);
+
+  const renameTimer = useCallback((id: string, label: string) => {
+    const cur = stateRef.current;
+    update({
+      ...cur,
+      timers: cur.timers.map((t) => (t.id === id ? { ...t, label } : t)),
+    });
+  }, [update]);
+
+  const addCustomTimer = useCallback((label: string, seconds: number) => {
+    const cur = stateRef.current;
+    const durationSeconds = Math.max(1, Math.round(seconds));
+    const nextTimer: CookTimer = {
+      id: makeTimerId('c'),
+      step_no: null,
+      label,
+      duration_seconds: durationSeconds,
+      mode: 'once',
+      ends_at: new Date(Date.now() + durationSeconds * 1000).toISOString(),
+    };
+    update({ ...cur, timers: [...cur.timers, nextTimer] });
+  }, [update]);
+
+  const effectiveSteps: RecipeStepDetail[] = useMemo(() => {
+    if (!detail) return [];
+    if (detail.steps.length > 0) return detail.steps;
+    return [
+      {
+        step_no: 1,
+        instruction: 'Combine',
+        timer_seconds: null,
+        timer_mode: 'once',
+        foods: detail.ingredients,
+      },
+    ];
+  }, [detail]);
+
+  const otherIngredients: RecipeIngredient[] = useMemo(() => {
+    if (!detail || detail.steps.length === 0) return [];
+    const assigned = new Set<string>();
+    for (const step of detail.steps) {
+      for (const food of step.foods) {
+        assigned.add(ingredientKey(food));
+      }
+    }
+    return detail.ingredients.filter((ing) => !assigned.has(ingredientKey(ing)));
+  }, [detail]);
+
+  const stepLabelByNo = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const step of effectiveSteps) {
+      map.set(step.step_no, stepShortLabel(step.step_no, step.instruction));
+    }
+    return map;
+  }, [effectiveSteps]);
+
+  const expired = useMemo(
+    () => timers.filter((t) => signedRemainingSeconds(t.ends_at, nowMs) <= 0),
+    [timers, nowMs],
+  );
 
   const onComplete = useCallback(async () => {
     setCompleting(true);
@@ -222,8 +322,34 @@ export default function RecipeCook({ recipeId, onBack, onCompleted, onEdit }: Re
     }
   }, [recipeId, onCompleted]);
 
+  const safeIndex = Math.min(Math.max(0, currentIndex), Math.max(0, effectiveSteps.length - 1));
+  const activeStep = effectiveSteps[safeIndex] ?? null;
+  const nextStep = effectiveSteps[safeIndex + 1] ?? null;
+  const isFirst = safeIndex === 0;
+  const isLast = safeIndex >= effectiveSteps.length - 1;
+
+  const handleNext = useCallback(() => {
+    if (!activeStep) return;
+    const cur = stateRef.current;
+    const nextChecked = cur.checkedSteps.includes(activeStep.step_no)
+      ? cur.checkedSteps
+      : [...cur.checkedSteps, activeStep.step_no];
+    update({ ...cur, checkedSteps: nextChecked });
+    if (safeIndex < effectiveSteps.length - 1) {
+      setCurrentIndex(safeIndex + 1);
+    }
+  }, [activeStep, effectiveSteps.length, safeIndex, update]);
+
+  const handleBack = useCallback(() => {
+    if (safeIndex > 0) {
+      setCurrentIndex(safeIndex - 1);
+    } else {
+      onBack();
+    }
+  }, [safeIndex, onBack]);
+
   if (loading) return <LoadingSkeleton rows={5} testId="recipe-cook" />;
-  if (loadError != null || detail == null) {
+  if (loadError != null || detail == null || activeStep == null) {
     return (
       <div className="space-y-4" data-testid="recipe-cook">
         <button type="button" onClick={onBack}
@@ -234,80 +360,176 @@ export default function RecipeCook({ recipeId, onBack, onCompleted, onEdit }: Re
       </div>
     );
   }
+
+  const doneSet = new Set(checkedSteps);
   const expiredFlash = expired.length > 0;
+
   return (
-    <div className="space-y-4" data-testid="recipe-cook">
-      {expiredFlash && (
-        <div role="alert" data-testid="cook-timer-expired"
-          className="rounded-lg border border-red-600 bg-red-600 p-4 text-sm font-semibold text-white">
-          {expired.length === 1
-            ? `Step ${expired[0].step_no} timer is done.`
-            : `${expired.length} step timers are done.`}{' '}
-          Clear each with its Done button.
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={onBack}
-          className="rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-          ← Back to recipes
-        </button>
-        <h2 className="text-base font-semibold text-gray-900 dark:text-white">{detail.title}</h2>
-      </div>
-      {saveError != null && <ErrorBox label="Cook state" message={saveError} />}
-      {detail.steps.length === 0 ? (
-        <EmptyBox title="No steps" message="This recipe has no instructions — Complete when you're done cooking." />
-      ) : (
-        <ol aria-label="Cook steps"
-          className={twoCol ? 'grid grid-cols-2 items-start gap-3' : 'space-y-3'}>
-          {orderedSteps.map((step) => {
-            const done = checkedSteps.includes(step.step_no);
-            const timer = timers.find((t) => t.step_no === step.step_no) ?? null;
-            const remaining = timer ? remainingSeconds(timer.ends_at, nowMs) : null;
-            const isExpired = timer != null && remaining != null && remaining <= 0
-              && !cleared.includes(step.step_no);
-            const stepLabel = done
-              ? 'block text-sm italic text-gray-500 dark:text-gray-400 line-through'
-              : 'block text-sm text-gray-900 dark:text-white';
+    <div className="flex min-h-[calc(100dvh-1rem)] flex-col justify-between gap-4 pb-[env(safe-area-inset-bottom)]"
+      data-testid="recipe-cook">
+      <div className="space-y-4">
+        {/* Top bar */}
+        <header className="flex items-center justify-between gap-2">
+          <button type="button" onClick={onBack}
+            aria-label="Exit cook mode"
+            className="rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+            ← Recipes
+          </button>
+          <div className="min-w-0 flex-1 text-center">
+            <h2 className="truncate text-sm font-semibold text-gray-900 dark:text-white">
+              {detail.title}
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Step {safeIndex + 1} of {effectiveSteps.length}
+            </p>
+          </div>
+          <button type="button" onClick={onEdit}
+            className="rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 min-h-[44px] text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+            Edit
+          </button>
+        </header>
+
+        {/* Segmented progress bar */}
+        <div role="progressbar"
+          aria-label="Recipe progress"
+          aria-valuenow={safeIndex + 1}
+          aria-valuemin={1}
+          aria-valuemax={effectiveSteps.length}
+          className="flex gap-1">
+          {effectiveSteps.map((step, idx) => {
+            const isActive = idx === safeIndex;
+            const isDone = doneSet.has(step.step_no);
+            const segColor = isActive
+              ? 'bg-blue-600'
+              : isDone
+                ? 'bg-emerald-500 dark:bg-emerald-400'
+                : 'bg-gray-200 dark:bg-gray-700';
             return (
-              <li key={step.step_no} data-testid={`cook-step-${step.step_no}`}
-                className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3">
-                <label className="flex cursor-pointer items-start gap-2 min-h-[44px]">
-                  <input type="checkbox" checked={done}
-                    onChange={() => toggleStep(step.step_no)}
-                    aria-label={`Step ${step.step_no} done`}
-                    className="mt-1 h-5 w-5 accent-blue-600" />
-                  <span className="flex-1">
-                    <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                      Step {step.step_no}
-                    </span>
-                    <span className={stepLabel}>{step.instruction}</span>
-                  </span>
-                </label>
-                <StepFoods stepNo={step.step_no} foods={step.foods}
-                  checkedFoods={checkedFoods} onToggle={toggleFood} />
-                <StepTimer stepNo={step.step_no} seconds={step.timer_seconds}
-                  timer={timer} remaining={remaining} isExpired={isExpired}
-                  isCleared={cleared.includes(step.step_no)}
-                  onStart={startTimer} onDone={clearTimer} />
-              </li>
+              <button key={step.step_no} type="button"
+                onClick={() => setCurrentIndex(idx)}
+                aria-label={`Go to step ${idx + 1}`}
+                className="flex flex-1 items-center py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-sm">
+                <span className={`block h-2 w-full rounded-full transition-colors ${segColor}`} />
+              </button>
             );
           })}
-        </ol>
-      )}
-      <Section title="Finish">
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setConfirmComplete(true)} disabled={completing}
-            className="rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 px-4 py-2 min-h-[44px] text-sm font-medium text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-            {completing ? 'Completing…' : 'Complete recipe'}
-          </button>
-          <button type="button" onClick={onEdit}
-            className="rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-            Edit recipe
-          </button>
         </div>
-      </Section>
+
+        {expiredFlash && (
+          <div role="alert" data-testid="cook-timer-expired"
+            className="rounded-lg border border-red-600 bg-red-600 p-3 text-sm font-semibold text-white">
+            {expired.length === 1
+              ? `${expired[0].label ?? (expired[0].step_no != null ? `Step ${expired[0].step_no}` : 'Timer')} is done.`
+              : `${expired.length} timers are done.`}{' '}
+            Clear each with its Done button.
+          </div>
+        )}
+
+        {saveError != null && <ErrorBox label="Cook state" message={saveError} />}
+
+        {/* Active step card */}
+        <section data-testid={`cook-step-${activeStep.step_no}`}
+          aria-label={`Step ${safeIndex + 1}`}
+          className="space-y-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4 shadow-sm">
+          <div className="space-y-2">
+            <span className="inline-block rounded-full bg-blue-50 dark:bg-blue-900/30 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
+              {isLast && effectiveSteps.length === 1
+                ? 'Step 1'
+                : `Step ${safeIndex + 1} of ${effectiveSteps.length}`}
+            </span>
+            <p className="text-xl font-medium leading-snug text-gray-900 dark:text-white break-words">
+              {activeStep.instruction}
+            </p>
+          </div>
+
+          <StepIngredients
+            stepNo={activeStep.step_no}
+            foods={activeStep.foods}
+            checkedFoods={checkedFoods}
+            onToggle={toggleFood}
+          />
+
+          {activeStep.timer_seconds != null && (
+            <div className="pt-1">
+              <button type="button"
+                onClick={() => startTimer(
+                  activeStep.step_no,
+                  activeStep.timer_seconds as number,
+                  stepLabelByNo.get(activeStep.step_no) ?? `Step ${activeStep.step_no}`,
+                  activeStep.timer_mode === 'repeat' ? 'repeat' : 'once',
+                )}
+                aria-label={`Start step ${activeStep.step_no} timer`}
+                className="rounded-lg bg-blue-600 hover:bg-blue-700 px-4 py-2 min-h-[44px] text-sm font-medium text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                Start {formatCountdown(activeStep.timer_seconds)} timer
+                {activeStep.timer_mode === 'repeat' ? ' (repeat)' : ''}
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* Unassigned ingredients from legacy recipes */}
+        {otherIngredients.length > 0 && (
+          <section aria-label="Other ingredients"
+            className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-900/20 p-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+              Other ingredients
+            </h3>
+            <StepIngredients
+              stepNo={0}
+              foods={otherIngredients}
+              checkedFoods={checkedFoods}
+              onToggle={toggleFood}
+            />
+          </section>
+        )}
+
+        {/* Next-step preview or Last step indicator */}
+        <div className="rounded-lg border border-dashed border-gray-300 dark:border-gray-600 px-3 py-2 text-sm text-gray-600 dark:text-gray-300">
+          {nextStep ? (
+            <p className="truncate">
+              <span className="font-semibold text-gray-700 dark:text-gray-200">Next:</span>{' '}
+              {nextStep.instruction}
+            </p>
+          ) : (
+            <p className="font-semibold text-gray-700 dark:text-gray-200">Last step</p>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom timer dock + navigation controls */}
+      <footer className="sticky bottom-0 z-10 -mx-1 space-y-3 border-t border-gray-200 dark:border-gray-700 bg-gray-50/95 dark:bg-gray-900/95 px-1 pt-2.5 pb-2 backdrop-blur">
+        <CookTimerDock
+          timers={timers}
+          nowMs={nowMs}
+          stepLabelByNo={stepLabelByNo}
+          onAddOneMin={addOneMin}
+          onRestart={restartTimer}
+          onDismiss={dismissTimer}
+          onRename={renameTimer}
+          onAddCustom={addCustomTimer}
+        />
+        <div className="flex gap-2">
+          <button type="button" onClick={handleBack}
+            className="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-3 min-h-[48px] text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+            {isFirst ? 'Exit' : '← Back'}
+          </button>
+          {isLast ? (
+            <button type="button" onClick={() => setConfirmComplete(true)} disabled={completing}
+              className="flex-1 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 px-4 py-3 min-h-[48px] text-sm font-semibold text-white active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+              {completing ? 'Finishing…' : 'Finish recipe'}
+            </button>
+          ) : (
+            <button type="button" onClick={handleNext}
+              className="flex-1 rounded-lg bg-blue-600 hover:bg-blue-700 px-4 py-3 min-h-[48px] text-sm font-semibold text-white active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+              Done, next step
+            </button>
+          )}
+        </div>
+      </footer>
+
       {confirmComplete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Complete recipe">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog" aria-modal="true" aria-label="Finish recipe">
           <div className="w-full max-w-md space-y-3 rounded-lg bg-white dark:bg-gray-800 p-4 shadow-xl">
             <h3 className="text-base font-semibold text-gray-900 dark:text-white">
               Mark {detail.title} complete?
@@ -318,11 +540,11 @@ export default function RecipeCook({ recipeId, onBack, onCompleted, onEdit }: Re
             <div className="flex gap-2">
               <button type="button" disabled={completing}
                 onClick={() => setConfirmComplete(false)}
-                className="rounded-md border border-gray-300 dark:border-gray-600 px-4 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-300 disabled:opacity-50">
+                className="flex-1 rounded-md border border-gray-300 dark:border-gray-600 px-4 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-300 disabled:opacity-50">
                 Cancel
               </button>
               <button type="button" disabled={completing} onClick={() => void onComplete()}
-                className="rounded-md bg-blue-600 hover:bg-blue-700 px-4 py-2 min-h-[44px] text-sm font-medium text-white disabled:opacity-50">
+                className="flex-1 rounded-md bg-blue-600 hover:bg-blue-700 px-4 py-2 min-h-[44px] text-sm font-medium text-white disabled:opacity-50">
                 {completing ? 'Completing…' : 'Yes, complete'}
               </button>
             </div>
@@ -333,73 +555,55 @@ export default function RecipeCook({ recipeId, onBack, onCompleted, onEdit }: Re
   );
 }
 
-function StepFoods({ stepNo, foods, checkedFoods, onToggle }: {
+function StepIngredients({ stepNo, foods, checkedFoods, onToggle }: {
   stepNo: number;
-  foods: RecipeDetail['steps'][number]['foods'];
+  foods: RecipeIngredient[];
   checkedFoods: CookFoodCheck[];
   onToggle: (check: CookFoodCheck) => void;
 }) {
   if (foods.length === 0) return null;
   return (
-    <ul aria-label={`Step ${stepNo} ingredients`} className="mt-2 space-y-1 pl-7">
+    <ul aria-label={stepNo === 0 ? 'Other ingredients' : `Step ${stepNo} ingredients`}
+      className="divide-y divide-gray-100 dark:divide-gray-700">
       {foods.map((f, i) => {
         const key = foodCheckKey({ step_no: stepNo, food_id: f.food_id, unit: f.unit });
         const foodOn = checkedFoods.some((c) => foodCheckKey(c) === key);
+        const label = f.name ?? `Food #${f.food_id}`;
         return (
           <li key={`${f.food_id}-${f.unit}-${i}`}>
-            <label className="flex cursor-pointer items-center gap-2 min-h-[44px] text-sm">
-              <input type="checkbox" checked={foodOn}
-                onChange={() => onToggle({ step_no: stepNo, food_id: f.food_id, unit: f.unit })}
-                aria-label={`Step ${stepNo} ingredient ${f.name ?? f.food_id} ${f.qty} ${f.unit}`}
-                className="h-5 w-5 accent-blue-600" />
-              <span className={foodOn
-                ? 'italic text-gray-500 dark:text-gray-400 line-through'
-                : 'text-gray-700 dark:text-gray-200'}>
-                {f.name ?? `Food #${f.food_id}`} — {f.qty} {f.unit}
+            <button type="button"
+              onClick={() => onToggle({ step_no: stepNo, food_id: f.food_id, unit: f.unit })}
+              aria-pressed={foodOn}
+              aria-label={`${label} ${f.qty} ${f.unit}`}
+              className="flex w-full items-center justify-between gap-3 py-2.5 min-h-[48px] text-left active:bg-gray-50 dark:active:bg-gray-700/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-md">
+              <span className="flex min-w-0 items-center gap-3">
+                <span aria-hidden="true"
+                  className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md border text-xs font-bold ${
+                    foodOn
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800'
+                  }`}>
+                  {foodOn ? '✓' : ''}
+                </span>
+                <span className={`truncate text-base ${
+                  foodOn
+                    ? 'italic text-gray-500 dark:text-gray-400 line-through'
+                    : 'text-gray-900 dark:text-white'
+                }`}>
+                  {label}
+                </span>
               </span>
-            </label>
+              <span className={`flex-shrink-0 text-sm font-medium tabular-nums ${
+                foodOn
+                  ? 'text-gray-400 dark:text-gray-500 line-through'
+                  : 'text-gray-600 dark:text-gray-300'
+              }`}>
+                {f.qty} {f.unit}
+              </span>
+            </button>
           </li>
         );
       })}
     </ul>
-  );
-}
-
-function StepTimer({ stepNo, seconds, timer, remaining, isExpired, isCleared, onStart, onDone }: {
-  stepNo: number;
-  seconds: number | null;
-  timer: CookTimer | null;
-  remaining: number | null;
-  isExpired: boolean;
-  isCleared: boolean;
-  onStart: (stepNo: number, seconds: number) => void;
-  onDone: (stepNo: number) => void;
-}) {
-  if (seconds == null) return null;
-  if (timer == null || isCleared) {
-    return (
-      <div className="mt-2 flex flex-wrap items-center gap-2 pl-7">
-        <button type="button" onClick={() => onStart(stepNo, seconds)}
-          aria-label={`Start step ${stepNo} timer`}
-          className="rounded-md bg-blue-600 hover:bg-blue-700 px-3 py-1.5 min-h-[44px] text-sm font-medium text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-          Start {formatCountdown(seconds)} timer
-        </button>
-      </div>
-    );
-  }
-  return (
-    <div className="mt-2 flex flex-wrap items-center gap-2 pl-7">
-      <span data-testid={`cook-timer-${stepNo}`} aria-live="polite"
-        className={isExpired
-          ? 'rounded-md bg-red-600 px-2 py-1 text-sm font-bold text-white'
-          : 'rounded-md bg-gray-100 dark:bg-gray-700 px-2 py-1 text-sm font-medium text-gray-900 dark:text-white'}>
-        {formatCountdown(remaining ?? 0)}
-      </span>
-      <button type="button" onClick={() => onDone(stepNo)}
-        aria-label={`Timer done for step ${stepNo}`}
-        className="rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-1.5 min-h-[44px] text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-        Done
-      </button>
-    </div>
   );
 }
