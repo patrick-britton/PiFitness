@@ -54,8 +54,8 @@ beforeEach(() => {
 });
 
 describe('detailToEditInitial', () => {
-  // VERIFIED: Unit — detailToEditInitial maps detail into ingredient-first edit initials
-  it('maps detail into ingredient-first edit initials', () => {
+  // VERIFIED: Unit — detailToEditInitial maps detail into step-first edit initials with timer_mode
+  it('maps detail into step-first edit initials', () => {
     const init = detailToEditInitial(DETAIL);
     expect(init.recipeId).toBe(7);
     expect(init.title).toBe('Pancakes');
@@ -63,41 +63,40 @@ describe('detailToEditInitial', () => {
       food_id: 11, name: 'Oats', qty: 100, unit: 'g', kcalPer100g: null,
     }]);
     expect(init.steps).toEqual([{
-      step_no: 1, instruction: 'Mix it.', timer_seconds: 60,
+      step_no: 1, instruction: 'Mix it.', timer_seconds: 60, timer_mode: 'once',
       foods: [{ food_id: 11, qty: 50, unit: 'g' }],
     }]);
   });
 });
 
 describe('RecipeEdit', () => {
-  // VERIFIED: Component — renders in all three layouts starting at the ingredient list
-  it('renders in all three layouts starting at the ingredient list', async () => {
+  // VERIFIED: Component — renders in all three layouts showing the compact step list
+  it('renders in all three layouts showing the compact step list', async () => {
     for (const v of ['desktop', 'portrait', 'landscape'] as const) {
       useViewportStore.setState({ layoutVariant: v });
       const { unmount } = render(
         <RecipeEdit recipeId={7} onBack={vi.fn()} onSaved={vi.fn()} />);
       expect(await screen.findByTestId('recipe-edit')).toBeInTheDocument();
-      // Ingredient verification comes first: the saved line is listed.
-      expect(await screen.findByRole('list', { name: 'Ingredient lines' }))
-        .toHaveTextContent('Oats');
+      expect(await screen.findByRole('list', { name: 'Recipe steps' }))
+        .toHaveTextContent('Mix it.');
       expect(screen.getByDisplayValue('Pancakes')).toBeInTheDocument();
       unmount();
     }
   });
 
-  // VERIFIED: Component — save issues PUT with the full payload (ingredients + steps + servings)
-  it('save issues PUT with the full payload (ingredients + steps + servings)', async () => {
+  // VERIFIED: Component — save issues PUT with derived ingredients + steps + servings
+  it('save issues PUT with the full payload (derived ingredients + steps + servings)', async () => {
     const user = userEvent.setup();
     const onSaved = vi.fn();
     render(<RecipeEdit recipeId={7} onBack={vi.fn()} onSaved={onSaved} />);
-    await screen.findByRole('list', { name: 'Ingredient lines' });
-    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByRole('list', { name: 'Recipe steps' });
+    await user.click(screen.getByRole('button', { name: 'Save · 1 ingredient' }));
     await waitFor(() => expect(updateRecipe).toHaveBeenCalledTimes(1));
     expect(updateRecipe).toHaveBeenCalledWith(7, expect.objectContaining({
       title: 'Pancakes', category: 'Breakfast', servings_count: 4,
       serving_unit: 'pancake',
-      ingredients: [{ food_id: 11, qty: 100, unit: 'g' }],
-      steps: [expect.objectContaining({ step_no: 1, instruction: 'Mix it.' })],
+      ingredients: [{ food_id: 11, qty: 50, unit: 'g' }],
+      steps: [expect.objectContaining({ step_no: 1, instruction: 'Mix it.', timer_mode: 'once' })],
     }));
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
@@ -107,7 +106,7 @@ describe('RecipeEdit', () => {
     const user = userEvent.setup();
     const onBack = vi.fn();
     render(<RecipeEdit recipeId={7} onBack={onBack} onSaved={vi.fn()} />);
-    await screen.findByRole('list', { name: 'Ingredient lines' });
+    await screen.findByRole('list', { name: 'Recipe steps' });
     await user.click(screen.getByRole('button', { name: 'Delete recipe' }));
     // Confirm dialog appears; nothing deleted yet.
     expect(screen.getByRole('dialog', { name: 'Delete recipe' })).toBeInTheDocument();
@@ -121,7 +120,7 @@ describe('RecipeEdit', () => {
   it('delete cancel keeps the recipe (no DELETE)', async () => {
     const user = userEvent.setup();
     render(<RecipeEdit recipeId={7} onBack={vi.fn()} onSaved={vi.fn()} />);
-    await screen.findByRole('list', { name: 'Ingredient lines' });
+    await screen.findByRole('list', { name: 'Recipe steps' });
     await user.click(screen.getByRole('button', { name: 'Delete recipe' }));
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(deleteRecipe).not.toHaveBeenCalled();

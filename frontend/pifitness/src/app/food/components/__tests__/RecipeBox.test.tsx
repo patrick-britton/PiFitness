@@ -117,12 +117,12 @@ describe('RecipeBox', () => {
     await user.click(screen.getByRole('button', { name: /Create recipe/i }));
     expect(screen.getByTestId('recipe-create')).toBeInTheDocument();
     expect(screen.getByLabelText('Title')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Back to recipes/i }));
+    await user.click(screen.getByRole('button', { name: /← Recipes/i }));
     expect(await screen.findByText('Pancakes')).toBeInTheDocument();
   });
 
-  // VERIFIED: Editing a recipe from cook mode opens ingredient list and back returns to cook view
-  it('edit from cook mode re-enters at the ingredient list; back returns to cook', async () => {
+  // VERIFIED: Editing a recipe from cook mode opens recipe editor with unassigned ingredients flagged; back returns to cook
+  it('edit from cook mode opens recipe edit with unassigned ingredients; back returns to cook', async () => {
     const user = userEvent.setup();
     recipes.mockResolvedValue([
       { recipe_id: 7, title: 'Pancakes', category: 'Breakfast', times_prepared: 2 },
@@ -142,16 +142,16 @@ describe('RecipeBox', () => {
     expect(await screen.findByText('Pancakes')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Pancakes/ }));
     expect(await screen.findByTestId('recipe-cook')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Edit recipe' }));
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
     expect(await screen.findByTestId('recipe-edit')).toBeInTheDocument();
-    // Edit starts at ingredient verification with the saved line listed.
-    expect(await screen.findByRole('list', { name: 'Ingredient lines' }))
+    // Unassigned ingredients from a 0-step recipe are flagged in edit mode.
+    expect(await screen.findByRole('list', { name: 'Unassigned ingredients' }))
       .toHaveTextContent('Oats');
-    await user.click(screen.getByRole('button', { name: /Back to recipes/i }));
+    await user.click(screen.getByRole('button', { name: /← Recipes/i }));
     expect(await screen.findByTestId('recipe-cook')).toBeInTheDocument();
   });
 
-  // VERIFIED: Selecting a recipe card opens cook view and back button returns to recipe list
+  // VERIFIED: Selecting a recipe card opens cook view (0-step Combine fallback) and back button returns to recipe list
   it('opens cook mode for the tapped card and returns', async () => {
     const user = userEvent.setup();
     recipes.mockResolvedValue([
@@ -170,8 +170,8 @@ describe('RecipeBox', () => {
     expect(await screen.findByText('Pancakes')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Pancakes/ }));
     expect(await screen.findByTestId('recipe-cook')).toBeInTheDocument();
-    expect(screen.getByText('No steps')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Back to recipes/i }));
+    expect(screen.getByText('Combine')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Exit cook mode/i }));
     expect(await screen.findByText('Salad')).toBeInTheDocument();
   });
 
@@ -205,7 +205,7 @@ describe('RecipeBox', () => {
       { recipe_id: 7, title: 'Pancakes', category: 'Breakfast', times_prepared: 4 },
       { recipe_id: 9, title: 'Salad', category: 'Lunch', times_prepared: 3 },
     ]);
-    await user.click(screen.getByRole('button', { name: 'Complete recipe' }));
+    await user.click(screen.getByRole('button', { name: 'Finish recipe' }));
     await user.click(screen.getByRole('button', { name: 'Yes, complete' }));
     // After complete the list reloads with Pancakes (4) on top.
     await waitFor(() => expect(completeRecipe).toHaveBeenCalledWith(7));
