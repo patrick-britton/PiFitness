@@ -10,7 +10,7 @@
 import { useEffect, useState } from 'react';
 import { API } from '../../../lib/api-client';
 import type { RecipeDetail, RecipeSummary } from '../../../lib/types/food-contract';
-import { EmptyBox, ErrorBox, LoadingSkeleton } from './food-ui';
+import { ErrorBox, LoadingSkeleton } from './food-ui';
 import RecipeCreate, { detailToEditInitial, type RecipeEditInitial } from './RecipeCreate';
 
 function errMsg(error: unknown): string {
@@ -50,18 +50,6 @@ export default function RecipeEdit({ recipeId, onBack, onSaved }: {
     );
   }
   if (initial == null) return <LoadingSkeleton rows={5} testId="recipe-edit" />;
-  if (initial.lines.length === 0) {
-    return (
-      <div className="space-y-4" data-testid="recipe-edit">
-        <EmptyBox title="No ingredients"
-          message="This recipe has no ingredient list to verify — it cannot be edited." />
-        <button type="button" onClick={onBack}
-          className="rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-          ← Back to recipes
-        </button>
-      </div>
-    );
-  }
   return (
     <div data-testid="recipe-edit">
       <RecipeCreate onBack={onBack} onSaved={onSaved} edit={initial} />

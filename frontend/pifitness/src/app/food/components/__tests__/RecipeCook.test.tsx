@@ -103,56 +103,63 @@ describe('RecipeCook helpers', () => {
 });
 
 describe('RecipeCook', () => {
-  // VERIFIED: Component — renders all steps + timers at once in all three layouts
-  it('renders all steps + timers at once in all three layouts', async () => {
+  // VERIFIED: Component — renders one active step at a time with progress bar and timer control in all three layouts
+  it('renders one step at a time in all three layouts', async () => {
     for (const v of ['desktop', 'portrait', 'landscape'] as const) {
       useViewportStore.setState({ layoutVariant: v });
       const { unmount } = await renderCook();
+      expect(screen.getByRole('progressbar', { name: 'Recipe progress' })).toBeInTheDocument();
+      expect(screen.getByTestId('cook-step-1')).toBeInTheDocument();
       expect(screen.getByText('Mix the oats.')).toBeInTheDocument();
-      expect(screen.getByText('Rest the batter.')).toBeInTheDocument();
+      expect(screen.queryByTestId('cook-step-2')).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Start step 1 timer' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Start step 2 timer' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Start step 2 timer' })).not.toBeInTheDocument();
       unmount();
     }
   });
 
-  // VERIFIED: Component — checking a step sinks it to the bottom; unchecking restores position
-  it('checking a step sinks it to the bottom; unchecking restores position', async () => {
+  // VERIFIED: Component — Done, next step advances without auto-advancing on ingredient check; Back returns
+  it('advances via Done, next step without auto-advancing on ingredient check', async () => {
     await renderCook();
-    expect(screen.getByRole('list', { name: 'Cook steps' }).children[0])
-      .toHaveAttribute('data-testid', 'cook-step-1');
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Step 1 done' }));
-    expect(screen.getByRole('list', { name: 'Cook steps' }).children[0])
-      .toHaveAttribute('data-testid', 'cook-step-2');
-    expect(screen.getByText('Mix the oats.')).toHaveClass('line-through');
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Step 1 done' }));
-    expect(screen.getByRole('list', { name: 'Cook steps' }).children[0])
-      .toHaveAttribute('data-testid', 'cook-step-1');
+    expect(screen.getByTestId('cook-step-1')).toBeInTheDocument();
+    const oatsBtn = screen.getByRole('button', { name: 'Oats 100 g' });
+    fireEvent.click(oatsBtn);
+    expect(oatsBtn).toHaveAttribute('aria-pressed', 'true');
+    // Checking the last ingredient never auto-advances.
+    expect(screen.getByTestId('cook-step-1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Done, next step' }));
+    expect(screen.getByTestId('cook-step-2')).toBeInTheDocument();
+    expect(screen.getByText('Last step')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '← Back' }));
+    expect(screen.getByTestId('cook-step-1')).toBeInTheDocument();
   });
 
-  // VERIFIED: Component — per-ingredient checkboxes persist via the cook-state endpoint
+  // VERIFIED: Component — per-ingredient toggle persists via the cook-state endpoint
   it('per-ingredient checkboxes persist via the cook-state endpoint', async () => {
     await renderCook();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Step 1 ingredient Oats 100 g' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Oats 100 g' }));
     // Flush the 300ms debounced persist.
     await act(async () => { vi.advanceTimersByTime(500); });
     expect(saveCookState).toHaveBeenCalled();
     const last = saveCookState.mock.calls[saveCookState.mock.calls.length - 1][1];
     expect(last.checked_foods).toEqual([{ step_no: 1, food_id: 11, unit: 'g' }]);
   });
-  // VERIFIED: Component — two timers count down independently from server deadlines
+
+  // VERIFIED: Component — two timers count down independently in the dock from server deadlines
   it('two timers count down independently from server deadlines', async () => {
     await renderCook();
     fireEvent.click(screen.getByRole('button', { name: 'Start step 1 timer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done, next step' }));
     fireEvent.click(screen.getByRole('button', { name: 'Start step 2 timer' }));
-    expect(screen.getByTestId('cook-timer-1')).toHaveTextContent('2:00');
-    expect(screen.getByTestId('cook-timer-2')).toHaveTextContent('1:00');
+    const dock = screen.getByRole('list', { name: 'Active timers' });
+    expect(dock).toHaveTextContent('2:00');
+    expect(dock).toHaveTextContent('1:00');
     await act(async () => { vi.advanceTimersByTime(30_000); });
-    expect(screen.getByTestId('cook-timer-1')).toHaveTextContent('1:30');
-    expect(screen.getByTestId('cook-timer-2')).toHaveTextContent('0:30');
+    expect(dock).toHaveTextContent('1:30');
+    expect(dock).toHaveTextContent('0:30');
   });
 
-  // VERIFIED: Component — expiry flash shows until Done clears it (and only Done)
+  // VERIFIED: Component — expiry flash shows with negative overtime until Done clears it
   it('expiry flash shows until Done clears it (and only Done)', async () => {
     mockHydrate(DETAIL, {
       recipe_id: 7, checked_steps: [], checked_foods: [],
@@ -162,20 +169,20 @@ describe('RecipeCook', () => {
     await renderCook();
     expect(screen.queryByTestId('cook-timer-expired')).not.toBeInTheDocument();
     await act(async () => { vi.advanceTimersByTime(11_000); });
-    expect(screen.getByTestId('cook-timer-expired')).toHaveTextContent('Step 2 timer is done.');
-    // Ticking further does not clear it — only Done does.
+    expect(screen.getByTestId('cook-timer-expired')).toHaveTextContent('Rest the batter. is done.');
+    // Ticking further does not clear it and shows negative overtime.
     await act(async () => { vi.advanceTimersByTime(60_000); });
     expect(screen.getByTestId('cook-timer-expired')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Timer done for step 2' }));
+    expect(screen.getByRole('list', { name: 'Active timers' })).toHaveTextContent('-1:01');
+    fireEvent.click(screen.getByRole('button', { name: /^Done with / }));
     expect(screen.queryByTestId('cook-timer-expired')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start step 2 timer' })).toBeInTheDocument();
   });
 
-  // VERIFIED: Component — restores persisted checks + deadlines after unmount/remount
+  // VERIFIED: Component — restores persisted checks + active step + deadlines after unmount/remount
   it('restores persisted checks + deadlines after unmount/remount', async () => {
     const { unmount } = await renderCook();
-    expect(screen.getByRole('checkbox', { name: 'Step 1 done' })).not.toBeChecked();
-    // A persisted session arrives from the server; remount restores it.
+    expect(screen.getByTestId('cook-step-1')).toBeInTheDocument();
+    // A persisted session arrives from the server; remount restores first unchecked step.
     getCookState.mockResolvedValue({
       recipe_id: 7, checked_steps: [1],
       checked_foods: [{ step_no: 1, food_id: 11, unit: 'g' }],
@@ -184,23 +191,23 @@ describe('RecipeCook', () => {
     });
     unmount();
     await renderCook();
-    // Checked step 1 sinks below step 2; its ingredient stays checked.
-    expect(screen.getByRole('list', { name: 'Cook steps' }).children[0])
-      .toHaveAttribute('data-testid', 'cook-step-2');
-    expect(screen.getByRole('checkbox', { name: 'Step 1 done' })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: 'Step 1 ingredient Oats 100 g' })).toBeChecked();
-    expect(screen.getByTestId('cook-timer-2')).toHaveTextContent('5:00');
+    // Opens on first unchecked step (step 2); timer is active in the dock.
+    expect(screen.getByTestId('cook-step-2')).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Active timers' })).toHaveTextContent('5:00');
+    fireEvent.click(screen.getByRole('button', { name: '← Back' }));
+    expect(screen.getByRole('button', { name: 'Oats 100 g' })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  // VERIFIED: Component — Complete asks for confirmation (no-undo), then calls the endpoint
+  // VERIFIED: Component — Finish recipe asks for confirmation (no-undo), then calls the endpoint
   it('Complete asks for confirmation (no-undo), then calls the endpoint', async () => {
     const onCompleted = vi.fn();
     render(<RecipeCook recipeId={7} onBack={vi.fn()} onCompleted={onCompleted} onEdit={vi.fn()} />);
     await act(async () => {});
     expect(screen.getByTestId('recipe-cook')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Complete recipe' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done, next step' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish recipe' }));
     // Confirm dialog appears; nothing completed yet.
-    expect(screen.getByRole('dialog', { name: 'Complete recipe' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Finish recipe' })).toBeInTheDocument();
     expect(completeRecipe).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Yes, complete' }));
     await act(async () => {});

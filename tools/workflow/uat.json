@@ -1,60 +1,132 @@
 {
-  "feature_id": "feat-leaderboard-revamp",
-  "title": "leaderboard revamp",
-  "generated_at": "2026-12-22",
+  "feature_id": "feat-recipe-cook-capture-redesign",
+  "title": "Recipe cook and capture redesign",
+  "generated_at": "2026-12-23",
   "acceptance_criteria": [
     {
       "id": "AC-1",
-      "text": "Open `/activities/leaderboards` on phone portrait (360x740 and 448x875) -> each segment/course is a single two-line row with no horizontal scroll, progress bars are gone, and long names truncate with an ellipsis (covers B1, B4, B6)",
+      "text": "Open a multi-step recipe in cook mode at 360x740 and 448x875 -> one step is shown at a time with large readable instruction, its ingredient names + qty/unit (no nutrition), a short preview of the next step, and \"Last step\" on the final step (covers B1)",
       "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-2",
-      "text": "Inspect line 1 of rows for current-year and prior-year efforts -> name and last effort date appear on one line; date uses short form (`Dec 20`) and earlier years include the year (covers B2)",
+      "text": "Open recipes with 1, 3, and 8+ steps in cook mode at 360x740 and 448x875 -> progress indicator accurately shows current position for any step count without overflowing (covers B2)",
       "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-3",
-      "text": "Inspect line 2 across multiple rows -> distance, green elevation gain in meters (`↑ 310 m`), and effort count align consistently in the same positions on every row (covers B3)",
+      "text": "Tap an ingredient row on the current step, then tap it again -> row toggles checked/unchecked visually and persists (covers B3)",
       "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-4",
-      "text": "Tap anywhere on a segment/course row -> that segment's or course's leaderboard view opens (covers B5)",
+      "text": "Check the last ingredient on a step, then tap \"Done, next step\", then navigate back to an earlier step -> checking the last ingredient does not advance; \"Done, next step\" advances; back control returns to earlier steps (covers B4)",
       "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-5",
-      "text": "View the filter area on phone portrait (and adapted on desktop/landscape) -> Search input and `Filters` button share one row with activity type pills directly below; `Kind` (defaulting to `Course`), `Min Distance`, and `Reset` live inside the collapsible `Filters` drawer (covers B7)",
+      "text": "On the last step tap \"Finish recipe\", verify confirmation modal, cancel once, then confirm -> confirmation matches today's no-undo dialog; confirming increments `times_prepared` and clears cook state (covers B5)",
       "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-6",
-      "text": "Scroll to the bottom of the Leaderboards list on 360x740 and 448x875 -> the bottom navigation bar never covers the last row (covers B8)",
+      "text": "View a step with a configured timer -> a start button shows the step's duration and starts that timer on tap (covers B6)",
       "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-7",
-      "text": "Select a segment/course (including one `< 1 mi` and one `>= 1 mi`) -> opens in the Recent Activity report layout with segment name and last attempt date at the top, comparisons defaulted to prior attempt, no segments container, mile splits hidden when `< 1 mi`, smoother course outline (`0.00002` tolerance), and tapping the header course outline opens the race view for the latest attempt vs the active baseline (covers B9)",
+      "text": "Start timers and move across steps at 360x740 and 448x875 -> all active timers appear as compact rows docked at the bottom on every step with name, countdown, repeatable `+1` (+1 min) button, and Dismiss/Done (no Pause); with many timers (e.g. 5+) the dock scrolls internally without pushing the step off screen (covers B7)",
       "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-8",
-      "text": "Open a report or leaderboard entry for a day with no direct resting HR row -> resting HR displays the most recent prior valid daily calculation instead of blank/none (covers B10)",
-      "auto": "C:\\users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/queries.py",
+      "text": "Start two timers from the same step (and one from another step), tap `+1` repeatedly on one, and optionally rename them -> each timer runs independently with its own countdown (increased by 60s per `+1` tap) and label (default from step, editable e.g. \"Pasta\", \"Sauce\") (covers B8)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-9",
-      "text": "Load `/activities/leaderboards` and a drilled-in segment report -> pages respond quickly without running slow per-request heart-rate backfill (covers B11)",
-      "auto": "C:\\users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/activities/router.py",
+      "text": "Let a once timer and a repeat timer expire -> each finished row is highlighted, flashes red, plays a sound, and counts into the negative (e.g. `-0:15`) until acted on; repeat timer offers one-tap Restart (plain restart, no side tracking) using its stored duration (covers B9)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-10",
+      "text": "Tap \"+ Timer\", enter a name and duration, and start -> a one-off timer belonging to no step appears in the bottom dock and counts down independently (covers B10)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-11",
+      "text": "Check ingredients, advance steps, start timers, leave the screen or sleep device, and return -> checked ingredients, current step position, and timer states restore accurately; screen wake lock is requested while cooking (covers B11)",
+      "auto": "python -m py_compile backend/pifitness/food/router.py backend/pifitness/food/queries.py backend/pifitness/food/schemas.py",
+      "done": false
+    },
+    {
+      "id": "AC-12",
+      "text": "Open create/edit capture screen at 360x740 and 448x875 -> main screen shows title, yield amount, yield unit, category, nutrition preview, compact step list, \"+ Add step\", and \"Save · N ingredients\" (covers B12)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-13",
+      "text": "Tap an existing step or \"+ Add step\" -> single-step editor opens with instruction, that step's ingredients (editable qty and unit), and timer setting (covers B13)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-14",
+      "text": "Inside the step editor, add a food via search, barcode (scan/manual), and suggestions -> reuses `FoodSearchPicker` and `AmountPicker` with persist-at-pick (`POST /api/food/persist`) and adds the ingredient to the step (covers B14)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-15",
+      "text": "Add ingredients across multiple steps (including the same food twice with same unit vs different unit) -> recipe ingredient list totals automatically from steps (same `(food_id, unit)` summed; different units kept as separate lines) with no double-entry or \"Attach\" control; save sends the aggregated list (covers B15)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-16",
+      "text": "In the step editor, toggle timer between None, Once, and Repeat -> None hides duration; Once and Repeat show duration inputs; saved `timer_mode` persists on reload (covers B16)",
+      "auto": "python -m py_compile backend/pifitness/food/schemas.py backend/pifitness/food/queries.py",
+      "done": false
+    },
+    {
+      "id": "AC-17",
+      "text": "Edit a step's instruction/timer/ingredients, reorder steps, and remove a step -> step numbers stay contiguous and changes persist after save and reload (covers B17)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-18",
+      "text": "Open an existing recipe (including one with unassigned ingredients, one with old cook timers, and one with no steps) -> unassigned ingredients are flagged red in the capture ingredients list with a non-blocking warning on save and shown in an \"Other ingredients\" group while cooking; old cook timers load without error; no-step recipes show a single \"Combine\" step with all ingredients (covers B18)",
+      "auto": "python -m py_compile backend/pifitness/food/queries.py",
+      "done": false
+    },
+    {
+      "id": "AC-19",
+      "text": "Open an existing recipe in edit mode and tap Delete recipe -> confirmation modal appears; confirming soft-deletes the recipe and returns to the recipe list (covers B19)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-20",
+      "text": "Open a recipe in cook mode, then navigate to capture/step-edit screens on portrait viewport (360x740, 448x875) -> bottom navigation is hidden while cooking is active and visible on capture and step-edit screens (covers B1, B12, B13)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
+      "done": false
+    },
+    {
+      "id": "AC-21",
+      "text": "Start a step timer and rename it (e.g. \"Pasta\", \"Sauce\"), or create a named one-off timer -> dock shows the renamed label and keeps it after reload (covers B7, B8, B10)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     }
   ]

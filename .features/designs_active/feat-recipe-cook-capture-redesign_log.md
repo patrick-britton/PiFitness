@@ -1,0 +1,24 @@
+# Progress Log - feat-recipe-cook-capture-redesign (append-only)
+
+- 2026-12-23 execute: plan approved by invocation
+- 2026-12-23 T01 start: verify='C:\\users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/food/schemas.py'
+- 2026-12-23 T01 done: exit=0 cmd='C:\\users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/food/schemas.py' tail=''
+- 2026-12-23 T02 start: verify='C:\\users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/food/schemas.py backend/pifitness/food/queries.py backend/pifitness/food/router.py'
+- 2026-12-23 T02 done: exit=0 cmd='C:\\users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/food/schemas.py backend/pifitness/food/queries.py backend/pifitness/food/router.py' tail=''
+- 2026-12-23 execute: T01, T02 complete, 3 points; stopped: budget used
+- 2026-12-23 T03 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-23 T03 done: exit=2 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail="frontend/pifitness/src/app/food/components/RecipeCook.tsx(208,66): error TS2345: Argument of type 'number | null' is not assignable to parameter of type 'number'.\n  Type 'null' is not assignable to type 'number'."
+- 2026-12-23 T03 blocked: tsc fails at RecipeCook.tsx:208 (not anchored in T03) after widening CookTimer.step_no to number | null
+- 2026-12-23 T03 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-23 T03 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-23 T04 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-23 T04 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-23 T05 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-23 T05 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-23 T06 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-23 T06 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-23 T07 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-23 T07 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-23 T08 start: verify='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json'
+- 2026-12-23 T08 done: exit=0 cmd='frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json' tail=''
+- 2026-12-23 execute: T03-T08 complete, 16 points; stopped: all tasks complete

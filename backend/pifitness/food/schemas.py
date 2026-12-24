@@ -110,10 +110,14 @@ class RecipeStepFood(BaseModel):
     unit: str
 
 
+TimerMode = Literal["once", "repeat"]
+
+
 class RecipeStep(BaseModel):
     step_no: int = Field(..., ge=1)
     instruction: str
     timer_seconds: Optional[int] = Field(None, ge=0)
+    timer_mode: TimerMode = "once"
     foods: List[RecipeStepFood] = Field(default_factory=list)
 
 
@@ -140,6 +144,7 @@ class RecipeStepDetail(BaseModel):
     step_no: int = Field(..., ge=1)
     instruction: str
     timer_seconds: Optional[int] = Field(None, ge=0)
+    timer_mode: TimerMode = "once"
     foods: List[RecipeIngredient] = Field(default_factory=list)
 
 
@@ -172,8 +177,12 @@ class CookFoodCheck(BaseModel):
 class CookTimer(BaseModel):
     """One running timer as an absolute deadline (survives sleep/off)."""
 
-    step_no: int = Field(..., ge=1)
+    step_no: Optional[int] = Field(None, ge=1)
     ends_at: str  # ISO-8601 instant
+    id: Optional[str] = None
+    label: Optional[str] = None
+    duration_seconds: Optional[int] = Field(None, ge=0)
+    mode: Optional[TimerMode] = None
 
 
 class CookStateUpdate(BaseModel):

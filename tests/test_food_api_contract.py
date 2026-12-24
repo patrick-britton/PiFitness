@@ -647,12 +647,16 @@ def test_cook_routes_round_trip_and_validation(monkeypatch):
     body = res.json()
     assert set(body.keys()) == {"recipe_id", "checked_steps",
                                 "checked_foods", "timers", "updated_at"}
-    assert body["timers"] == COOK_TIMERS        # both deadlines unchanged
+    expected_timers = [
+        {**t, "id": None, "label": None, "duration_seconds": None, "mode": None}
+        for t in COOK_TIMERS
+    ]
+    assert body["timers"] == expected_timers    # both deadlines unchanged, optional fields default None
     assert body["checked_steps"] == [1, 2]
 
     got = client.get("/api/food/recipes/3/cook")
     assert got.status_code == 200
-    assert got.json()["timers"] == COOK_TIMERS  # get restores identical deadlines
+    assert got.json()["timers"] == expected_timers  # get restores identical deadlines
     assert len(got.json()["timers"]) == 2        # concurrent-timer shape
 
     # bad instant -> 400 before any DB touch
