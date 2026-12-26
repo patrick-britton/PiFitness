@@ -228,6 +228,8 @@ def validate_playlist_payload(json_data, td):
 
     non_empty_pages = 0
     derived_ids = []
+    header_item_count = 0
+    reported_total = None
     for page in json_data:
         items = page.get('items', []) if isinstance(page, dict) else []
         if items:
@@ -245,6 +247,11 @@ def validate_playlist_payload(json_data, td):
         derived_ids.append(derived)
 
         if is_header_payload:
+            if isinstance(page, dict):
+                page_total = page.get('total')
+                if isinstance(page_total, int) and not isinstance(page_total, bool):
+                    reported_total = page_total if reported_total is None else max(reported_total, page_total)
+            header_item_count += len(items)
             for item in items:
                 if isinstance(item, dict):
                     item_id = item.get('id')
@@ -253,6 +260,24 @@ def validate_playlist_payload(json_data, td):
                             "Aborting playlist sync — non-22-char playlist_id in items",
                             f"api_function_name={api_function_name}; item_id={str(item_id)[:30]}"
                         )
+
+    # --- Header payloads must start at offset=0 and match reported total ---
+    if is_header_payload and json_data and isinstance(json_data[0], dict):
+        first_offset = json_data[0].get('offset')
+        if first_offset is None:
+            href_match = re.search(r'[?&]offset=(\d+)', json_data[0].get('href', '') or '')
+            if href_match:
+                first_offset = int(href_match.group(1))
+        if isinstance(first_offset, int) and not isinstance(first_offset, bool) and first_offset != 0:
+            return _abort(
+                f"Aborting playlist sync — header payload missing first page (offset={first_offset})",
+                f"api_function_name={api_function_name}; first_page_offset={first_offset}"
+            )
+        if reported_total is not None and header_item_count < reported_total:
+            return _abort(
+                f"Aborting playlist sync — incomplete header payload (items={header_item_count}, total={reported_total})",
+                f"api_function_name={api_function_name}; items={header_item_count} < total={reported_total}"
+            )
 
     # --- Paging must be exhausted for every playlist chain ---
     # A page that advertises a 'next' href is only fine when its successor page
