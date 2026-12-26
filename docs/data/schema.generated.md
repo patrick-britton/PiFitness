@@ -2581,6 +2581,21 @@ Do not edit by hand. Regenerate with python tools/db/schema_map.py.
 **Indexes:**
 - `activity_payload_pkey`: CREATE UNIQUE INDEX activity_payload_pkey ON staging.activity_payload USING btree (activity_id)
 
+### staging.api_import_archive (TABLE)
+| column | type | nullable |
+|---|---|---|
+| task_id | integer | NO |
+| outcome | text | NO |
+| task_name | text | YES |
+| api_function_name | text | YES |
+| captured_at_utc | timestamp with time zone | NO |
+| payload | jsonb | NO |
+| payload_pages | integer | YES |
+| error_text | text | YES |
+
+**Indexes:**
+- `api_import_archive_pkey`: CREATE UNIQUE INDEX api_import_archive_pkey ON staging.api_import_archive USING btree (task_id, outcome)
+
 ### staging.api_imports (TABLE)
 | column | type | nullable |
 |---|---|---|

@@ -740,6 +740,10 @@ def json_loading(json_data, d):
     # --- Step 2: Establish DB connection ---
     conn, cur = con_cur()  # assumes you have your con_cur() returning (conn, cur)
 
+    # Clear any stale staged rows for this task before loading the new payload
+    # so previously aborted flatten runs do not accumulate duplicate pages.
+    cur.execute("DELETE FROM staging.api_imports WHERE task_id = %s;", (task_id,))
+
     # --- Step 3: Prepare data for insertion ---
     values = [(task_id, json.dumps(record)) for record in json_data]
 

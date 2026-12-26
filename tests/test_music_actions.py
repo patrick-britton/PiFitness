@@ -541,6 +541,59 @@ def test_validate_playlist_payload_valid_header_payload_passes():
     assert validate_playlist_payload(pages, HEADER_TD) is True
 
 
+@pytest.mark.regression
+def test_validate_playlist_payload_header_missing_first_page_aborts():
+    """validate_playlist_payload aborts when a header payload starts at offset > 0."""
+    from pifitness.worker.json_extractors import validate_playlist_payload
+    tail_page = {
+        'href': 'https://api.spotify.com/v1/users/someuser/playlists?offset=50&limit=50',
+        'offset': 50,
+        'total': 55,
+        'next': None,
+        'items': [{'id': BARE_ID, 'name': 'Tail Playlist'}],
+    }
+    with patch('pifitness.worker.json_extractors.log_app_event') as mock_log:
+        result = validate_playlist_payload([tail_page], HEADER_TD)
+    assert result is False
+    assert 'missing first page' in mock_log.call_args[1].get('desc', '')
+
+
+@pytest.mark.regression
+def test_validate_playlist_payload_header_short_of_total_aborts():
+    """validate_playlist_payload aborts when header item count is less than reported total."""
+    from pifitness.worker.json_extractors import validate_playlist_payload
+    short_page = {
+        'href': 'https://api.spotify.com/v1/users/someuser/playlists?offset=0&limit=50',
+        'offset': 0,
+        'total': 55,
+        'next': None,
+        'items': [{'id': BARE_ID, 'name': 'Only One'}],
+    }
+    with patch('pifitness.worker.json_extractors.log_app_event') as mock_log:
+        result = validate_playlist_payload([short_page], HEADER_TD)
+    assert result is False
+    assert 'incomplete header payload' in mock_log.call_args[1].get('desc', '')
+
+
+@pytest.mark.regression
+def test_json_loading_clears_stale_task_rows_before_insert():
+    """json_loading deletes prior staged rows for task_id before inserting new pages."""
+    from unittest.mock import MagicMock
+    from pifitness.worker import ultimate_task_executioner_v2 as ute
+
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    with patch.object(ute, 'con_cur', return_value=(mock_conn, mock_cur)):
+        ute.json_loading([{'items': []}], {'task_id': 17})
+
+    executed = [c[0][0] for c in mock_cur.execute.call_args_list]
+    assert len(executed) == 2
+    assert 'DELETE FROM staging.api_imports WHERE task_id = %s' in executed[0]
+    assert mock_cur.execute.call_args_list[0][0][1] == (17,)
+    assert 'INSERT INTO staging.api_imports' in executed[1]
+    mock_conn.commit.assert_called_once()
+
+
 # VERIFIED: Regression — validate_playlist_payload returns False when every page has zero items
 @pytest.mark.regression
 def test_validate_playlist_payload_all_pages_empty_aborts():

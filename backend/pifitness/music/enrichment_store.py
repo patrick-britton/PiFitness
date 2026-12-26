@@ -216,6 +216,14 @@ def _store_track_result(
             source = sim.get("source")
             if not source:
                 continue
+            sim_track_id = sim.get("similar_track_id")
+            if sim_track_id:
+                cur.execute(
+                    "SELECT 1 FROM music.all_tracks WHERE track_id = %s",
+                    (sim_track_id,),
+                )
+                if cur.fetchone() is None:
+                    sim_track_id = None
             cur.execute(
                 """
                 INSERT INTO enrich.similar_tracks (
@@ -230,7 +238,7 @@ def _store_track_result(
                     source,
                     sim.get("similar_title"),
                     sim.get("similar_artist"),
-                    sim.get("similar_track_id"),
+                    sim_track_id,
                     sim.get("similar_isrc"),
                     sim.get("similar_mbid"),
                     sim.get("similarity_score"),
