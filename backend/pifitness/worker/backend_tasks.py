@@ -13,6 +13,24 @@ import os
 load_dotenv()
 
 
+_EXCLUDED_DUMP_PREFIXES = ("test_baseline_", "test_clone_source_", "prd_baseline_")
+
+
+def _backup_dir() -> Path:
+    return Path(os.getenv("PG_BACKUP_LOCATION") or "/home/god/Documents/DB_Backups")
+
+
+def _nightly_dumps(backup_dir: Path, dbname: str | None = None) -> list[Path]:
+    pattern = f"{dbname}_*.dump" if dbname else "*.dump"
+    return sorted(
+        (
+            p for p in Path(backup_dir).glob(pattern)
+            if not p.name.startswith(_EXCLUDED_DUMP_PREFIXES)
+        ),
+        key=lambda p: p.stat().st_mtime,
+    )
+
+
 def nightly_maintenance(days_to_keep=365):
     # Truncates Log files
     # Vacuums the database
@@ -70,10 +88,7 @@ def nightly_maintenance(days_to_keep=365):
         # 3. Verify the most recent backup is readable
         try:
             import subprocess as _sub
-            from pathlib import Path as _Path
-            _backup_dir = _Path("/home/god/Documents/DB_Backups")
-            _dumps = sorted(_backup_dir.glob("*.dump"),
-                            key=lambda p: p.stat().st_mtime, reverse=True)
+            _dumps = list(reversed(_nightly_dumps(_backup_dir())))
             if _dumps:
                 _newest = _dumps[0]
                 _r = _sub.run(
@@ -156,16 +171,18 @@ def backup_database(keep=7):
 
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_file = os.path.join(backup_dir, f"{dbname}_{timestamp}.dump")
+    backup_file = Path(backup_dir) / f"{dbname}_{timestamp}.dump"
+    partial_file = Path(f"{backup_file}.partial")
 
     cmd = [
         "pg_dump",
+        "--no-password",
         "-h", host,
         "-p", str(port),
         "-U", user,
         "-d", dbname,
         "-F", "c",
-        "-f", backup_file
+        "-f", str(partial_file),
     ]
 
     env = os.environ.copy()
@@ -175,27 +192,35 @@ def backup_database(keep=7):
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, env=env)
     except FileNotFoundError as e:
+        partial_file.unlink(missing_ok=True)
         log_app_event(cat="DB Backup", desc="pg_dump binary not found on PATH", err=e,
                       exec_time=elapsed_ms(st))
+        raise
+    except Exception:
+        partial_file.unlink(missing_ok=True)
         raise
 
     dump_elapsed_ms = elapsed_ms(st)
 
     if result.returncode != 0:
+        partial_file.unlink(missing_ok=True)
         log_app_event(cat="DB Backup",
                       desc=f"pg_dump failed (rc={result.returncode}): {backup_file}",
                       err=result.stderr, exec_time=dump_elapsed_ms)
         raise RuntimeError(f"Backup failed: {result.stderr}")
 
-    # Prune oldest nightly dumps (exclude test_baseline_* which are managed separately)
-    nightly_dumps = sorted(
-        p for p in Path(backup_dir).glob("*.dump")
-        if not p.name.startswith("test_baseline_")
-        and not p.name.startswith("test_clone_source_")
-    )
+    partial_file.replace(backup_file)
+    backup_file = str(backup_file)
+
+    # Prune oldest nightly dumps only (exclude baseline/clone files managed separately).
+    # Sort by mtime (not filename) and never delete the dump we just created.
+    new_backup_path = Path(backup_file).resolve()
+    nightly_dumps = _nightly_dumps(backup_dir, dbname=dbname)
     pruned = []
     while len(nightly_dumps) > keep:
         old = nightly_dumps.pop(0)
+        if old.resolve() == new_backup_path:
+            continue
         pruned.append(old.name)
         old.unlink()
 
@@ -243,9 +268,7 @@ def _clone_dump_to_test(dump_path: str):
     Also uses:
         PG_HOST, PG_PORT, PG_DB, PG_USER  (PRD connection — safety checks only)
     """
-    TEST_MARKER    = "pifitness-test-database"
-    BASELINE_PFX   = "test_baseline_"
-    KEEP_BASELINES = 3
+    TEST_MARKER = "pifitness-test-database"
 
     test_vars = ["TEST_PG_HOST", "TEST_PG_PORT", "TEST_PG_USER",
                  "TEST_PG_PASSWORD", "TEST_PG_DB", "TEST_STATE_FILE"]
@@ -266,8 +289,8 @@ def _clone_dump_to_test(dump_path: str):
     prd_port      = os.getenv("PG_PORT")
     prd_db        = os.getenv("PG_DB")
     prd_user      = os.getenv("PG_USER")
-    backup_dir    = Path(dump_path).parent
 
+    marked_dirty = False
     try:
         if not raw_state_file or "#" in raw_state_file or any(ch.isspace() for ch in raw_state_file):
             raise ValueError(
@@ -302,6 +325,7 @@ def _clone_dump_to_test(dump_path: str):
         # --- Mark dirty BEFORE touching the database -----------------------
         # Crash-safe: preflight reads 'dirty' → forces restore on next deploy.
         _write_state_file(state_file, "dirty")
+        marked_dirty = True
         log_app_event(cat="TEST Clone",
                       desc=f"STATE_FILE marked dirty; restoring {Path(dump_path).name} → {test_db}")
 
@@ -339,46 +363,28 @@ def _clone_dump_to_test(dump_path: str):
         if marker_back != TEST_MARKER:
             raise RuntimeError(f"TEST marker verification failed (got {marker_back!r})")
 
-        # --- Dump TEST → clean baseline ------------------------------------
-        ts           = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        baseline     = backup_dir / f"{BASELINE_PFX}{ts}.dump"
-        partial      = Path(str(baseline) + ".partial")
-        r = subprocess.run(
-            ["pg_dump", "-Fc", "--no-password",
-             f"--host={test_host}", f"--port={test_port}", f"--username={test_user}",
-             f"--dbname={test_db}", "--file", str(partial)],
-            capture_output=True, text=True, env=env_restore, timeout=7200)
-        if r.returncode != 0:
-            raise RuntimeError(f"pg_dump TEST baseline failed: {r.stderr[:300]}")
-        partial.replace(baseline)
+        # --- Write STATE_FILE clean (atomic), reusing the PRD dump ---------
+        # The restored TEST DB is identical to dump_path, and rebuild() uses
+        # --no-owner --no-privileges and re-sets TEST_MARKER — so skip a second
+        # full pg_dump of TEST.
+        baseline = Path(dump_path)
         bl_mb = baseline.stat().st_size / 1024 / 1024
-
-        # --- Write STATE_FILE clean (atomic) --------------------------------
         _write_state_file(state_file, "clean", baseline_dump=str(baseline))
-
-        # --- Prune old test_baseline_* files --------------------------------
-        old_bl = sorted(backup_dir.glob(f"{BASELINE_PFX}*.dump"),
-                        key=lambda p: p.stat().st_mtime)
-        pruned_bl = []
-        while len(old_bl) > KEEP_BASELINES:
-            v = old_bl.pop(0)
-            try:
-                v.unlink()
-                pruned_bl.append(v.name)
-            except OSError:
-                pass
 
         total_s = elapsed_ms(st) / 1000
         desc = (f"TEST clone complete in {total_s:.1f}s — "
                 f"baseline {baseline.name} ({bl_mb:.0f} MB), STATE_FILE=clean")
-        if pruned_bl:
-            desc += f" | Pruned: {', '.join(pruned_bl)}"
         log_app_event(cat="TEST Clone", desc=desc, exec_time=int(total_s * 1000))
 
     except Exception as e:
-        # Leave STATE_FILE dirty — preflight will force a restore on next deploy.
+        # Leave STATE_FILE dirty if we already marked it — preflight will force a restore on next deploy.
+        desc = (
+            "FAILED — STATE_FILE left dirty; next bootstrap will restore"
+            if marked_dirty
+            else "FAILED — before STATE_FILE was marked dirty"
+        )
         log_app_event(cat="TEST Clone",
-                      desc="FAILED — STATE_FILE left dirty; next bootstrap will restore",
+                      desc=desc,
                       err=str(e))
         raise RuntimeError(f"TEST Clone failed (backup dump already succeeded): {e}") from e
 
@@ -393,7 +399,7 @@ def run_health_checks():
     """
     checks = []
     PiFitness = Path("/home/god/Documents/PiFitness_Local")
-    BackupDir = Path("/home/god/Documents/DB_Backups")
+    BackupDir = _backup_dir()
 
     # 1. DB checksum failures (from the running server's stats)
     row = one_sql_result("""
@@ -421,9 +427,8 @@ def run_health_checks():
         "message": f"{row} queries running longer than 5 minutes",
     })
 
-    # 3. Backup freshness
-    dumps = sorted(BackupDir.glob("*.dump"),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
+    # 3. Backup freshness (nightly dumps only — ignore baseline/clone files)
+    dumps = list(reversed(_nightly_dumps(BackupDir)))
     if not dumps:
         checks.append({
             "name": "backup_freshness",
