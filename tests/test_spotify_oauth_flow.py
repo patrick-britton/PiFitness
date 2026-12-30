@@ -74,3 +74,28 @@ def test_build_authorize_url_calls_show_dialog(monkeypatch):
 
     assert url == 'https://example.com/auth'
     assert sentinels['called_with'] is True
+
+
+# VERIFIED: Unit — rate_limit_test raises ProviderAuthError instead of TypeError when token acquisition fails
+@pytest.mark.unit
+def test_rate_limit_test_raises_on_none_token(monkeypatch):
+    from pifitness.integrations.base import ProviderAuthError
+    from pifitness.integrations.spotify import provider
+
+    monkeypatch.setattr(provider, 'get_spotify_token', lambda: None)
+
+    with pytest.raises(ProviderAuthError, match="re-authorization"):
+        provider.rate_limit_test(None)
+
+
+# VERIFIED: Unit — spotify_rate_limit_detection raises ProviderAuthError when token acquisition fails
+@pytest.mark.unit
+def test_spotify_rate_limit_detection_raises_on_none_token(monkeypatch):
+    from pifitness.integrations.base import ProviderAuthError
+    from pifitness.integrations.spotify import provider
+
+    monkeypatch.setattr(provider, 'sql_rate_limited', lambda: False)
+    monkeypatch.setattr(provider, 'get_spotify_token', lambda: None)
+
+    with pytest.raises(ProviderAuthError, match="re-authorization"):
+        provider.spotify_rate_limit_detection("test", 0)

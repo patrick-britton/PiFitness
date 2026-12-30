@@ -108,3 +108,47 @@ def test_garmin_last_error_surfaced():
         )
         result = get_auth_status()
     assert result["services"]["Garmin"]["last_error"] == "rate limit hit"
+
+
+# VERIFIED: Unit — get_auth_status returns Spotify "expired" when metadata expiry is in the past
+@pytest.mark.unit
+def test_spotify_expired_when_metadata_past():
+    with ExitStack() as stack:
+        _patch_all(
+            stack,
+            rate_limited=False,
+            spotify=("id", "secret", "uri"),
+            garmin=("email", "password"),
+        )
+        stack.enter_context(
+            patch(
+                "pifitness.auth.status.one_sql_result",
+                side_effect=lambda sql: "2020-01-01T00:00:00+00:00" if "spotify_auth_metadata" in sql else None,
+            )
+        )
+        result = get_auth_status()
+    assert result["services"]["Spotify"]["status"] == "expired"
+
+
+# VERIFIED: Unit — get_auth_status returns Spotify "expired" when latest api_logins event is invalid_grant
+@pytest.mark.unit
+def test_spotify_expired_when_latest_login_invalid_grant():
+    with ExitStack() as stack:
+        _patch_all(
+            stack,
+            rate_limited=False,
+            spotify=("id", "secret", "uri"),
+            garmin=("email", "password"),
+        )
+        stack.enter_context(
+            patch(
+                "pifitness.auth.status.one_sql_result",
+                side_effect=lambda sql: (
+                    "invalid_grant: Refresh token expired. User must re-authorize."
+                    if "error_text" in sql and "Spotify" in sql
+                    else None
+                ),
+            )
+        )
+        result = get_auth_status()
+    assert result["services"]["Spotify"]["status"] == "expired"
