@@ -99,6 +99,10 @@ def spotify_rate_limit_detection(log_msg, token_age):
                 WHERE api_service_name = 'Spotify'"""
     is_rate_limited = sql_rate_limited()
     new_spotify_token = get_spotify_token()
+    if not new_spotify_token or "token" not in new_spotify_token:
+        raise ProviderAuthError(
+            "Spotify token acquisition failed — re-authorization may be required"
+        )
     # SQL knows I'm already rate-limited
     if is_rate_limited:
         new_spotify_token = insert_client(new_spotify_token, None)
@@ -142,6 +146,11 @@ def rate_limit_test(sp_token=None):
     # Build token if not passed
     if not sp_token:
         sp_token = get_spotify_token()
+
+    if not sp_token or "token" not in sp_token:
+        raise ProviderAuthError(
+            "Spotify token acquisition failed — re-authorization may be required"
+        )
 
     token = sp_token["token"]
 
@@ -253,7 +262,9 @@ def get_spotify_token():
                     )
                     # Clear the cached token so next attempt starts fresh
                     clear_spotify_cache()
-                    return None
+                    raise ProviderAuthError(
+                        "invalid_grant: Spotify refresh token expired or revoked. Re-authorization required."
+                    ) from e
             log_api_event(service='Spotify', event='DB token refresh failed with SpotifyException', err=e)
         except Exception as e:
             # DB token validation/refresh failed — fall through to local cache flow
@@ -293,7 +304,9 @@ def get_spotify_token():
                 )
                 # Clear the cached token so next attempt starts fresh
                 clear_spotify_cache()
-                return None
+                raise ProviderAuthError(
+                    "invalid_grant: Spotify refresh token expired or revoked. Re-authorization required."
+                ) from e
 
         # Generic Spotify failure
         log_api_event(service='Spotify', event='token acquisition failure', err=e)

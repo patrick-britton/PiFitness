@@ -19,7 +19,12 @@ from pydantic import BaseModel
 import spotipy
 from typing import Optional, Dict, Any
 
-from pifitness.integrations.spotify.provider import get_spotify_token, spotify_creds
+from pifitness.integrations.spotify.provider import (
+    get_spotify_token,
+    spotify_creds,
+    store_spotify_auth_metadata,
+)
+from pifitness.integrations.base import ProviderAuthError
 from pifitness.integrations.garmin.provider import garmin_login
 from pifitness.auth.status import get_auth_status
 from pifitness.integrations._common import save_token_to_db
@@ -205,6 +210,10 @@ async def spotify_callback(request: SpotifyCallbackRequest):
         # Save token to database for cross-device sync (Pi fallback)
         save_token_to_db('Spotify', token_info)
 
+        # Track 6-month refresh token expiry metadata
+        if token_info.get("refresh_token"):
+            store_spotify_auth_metadata(token_info["refresh_token"])
+
         return {
             "status": "ok",
             "message": "Spotify re-authorization successful",
@@ -278,6 +287,11 @@ async def test_spotify_auth():
                 "status": "error",
                 "message": "Spotify token could not be obtained — re-authorization required",
             }
+    except ProviderAuthError as e:
+        return {
+            "status": "error",
+            "message": str(e),
+        }
     except Exception as e:
         raise HTTPException(
             status_code=500,

@@ -70,6 +70,28 @@ def get_auth_status():
     except Exception:
         pass
     try:
+        if spotify_status['status'] == 'ok' and spotify_status['token_expires_utc']:
+            expires_dt = datetime.fromisoformat(spotify_status['token_expires_utc'])
+            if expires_dt.tzinfo is None:
+                expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+            if expires_dt < datetime.now(timezone.utc):
+                spotify_status['status'] = 'expired'
+    except (ValueError, TypeError):
+        pass
+    try:
+        if spotify_status['status'] == 'ok':
+            latest_err = one_sql_result(
+                "SELECT error_text FROM logging.api_logins "
+                "WHERE api_service_name = 'Spotify' "
+                "ORDER BY event_time_utc DESC LIMIT 1"
+            )
+            if latest_err and 'invalid_grant' in str(latest_err):
+                spotify_status['status'] = 'expired'
+            elif latest_err:
+                spotify_status['status'] = 'error'
+    except Exception:
+        pass
+    try:
         last = one_sql_result("SELECT event_time_utc FROM logging.api_logins WHERE api_service_name = 'Garmin' AND event_name LIKE '%New Token%' ORDER BY event_time_utc DESC LIMIT 1")
         garmin_status['last_login_utc'] = str(last) if last else None
     except Exception:

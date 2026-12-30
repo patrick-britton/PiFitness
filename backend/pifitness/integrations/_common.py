@@ -50,6 +50,8 @@ def load_token_from_db(service_name):
              ORDER BY updated_at_utc DESC LIMIT 1"""
     result = one_sql_result(sql)
     if result:
+        if isinstance(result, dict):
+            return result
         try:
             return json.loads(result)
         except (json.JSONDecodeError, TypeError):
