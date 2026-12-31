@@ -21,6 +21,7 @@ import {
   ShuffleConfig,
   ShuffleFlagsBody,
   ShufflePreviewRow,
+  RecommendationPreviewResponse,
   PlaylistTypeOption,
 } from '@/lib/types/music';
 
@@ -197,6 +198,63 @@ export default function PlaylistShuffleView() {
     },
   });
   const handleSend = () => { if (!selectedPlaylistId || !localConfig || previewRows.length === 0) return; sendMutation.mutate(); };
+  const [pendingRecIsrc, setPendingRecIsrc] = useState<string | null>(null);
+  const [recActionError, setRecActionError] = useState<string | null>(null);
+
+  const removeRecFromCache = (playlistId: string, isrc: string) => {
+    queryClient.setQueryData<RecommendationPreviewResponse>(
+      ['music', 'recommendations', 'preview', playlistId],
+      (prev) => {
+        if (!prev) return prev;
+        const rows = prev.rows.filter((row) => row.isrc !== isrc);
+        return { ...prev, rows, count: rows.length };
+      }
+    );
+  };
+
+  const promoteRecMutation = useMutation({
+    mutationFn: ({ playlistId, isrc }: { playlistId: string; isrc: string }) =>
+      API.music.promoteRecommendation(playlistId, isrc),
+    onMutate: ({ isrc }) => {
+      setPendingRecIsrc(isrc);
+      setRecActionError(null);
+    },
+    onSuccess: (res, { playlistId, isrc }) => {
+      if (res.ok) {
+        removeRecFromCache(playlistId, isrc);
+      } else {
+        setRecActionError(res.message || 'Failed to promote recommendation.');
+      }
+    },
+    onError: () => {
+      setRecActionError('Failed to promote recommendation. Please try again.');
+    },
+    onSettled: () => {
+      setPendingRecIsrc(null);
+    },
+  });
+
+  const softRejectRecMutation = useMutation({
+    mutationFn: ({ playlistId, isrc }: { playlistId: string; isrc: string }) =>
+      API.music.softRejectRecommendation(playlistId, isrc),
+    onMutate: ({ isrc }) => {
+      setPendingRecIsrc(isrc);
+      setRecActionError(null);
+    },
+    onSuccess: (res, { playlistId, isrc }) => {
+      if (res.ok) {
+        removeRecFromCache(playlistId, isrc);
+      } else {
+        setRecActionError(res.message || 'Failed to exclude recommendation.');
+      }
+    },
+    onError: () => {
+      setRecActionError('Failed to exclude recommendation. Please try again.');
+    },
+    onSettled: () => {
+      setPendingRecIsrc(null);
+    },
+  });
   // Decaying success message (~3.5s)
   useEffect(() => {
     if (!successMessage) return;
@@ -677,35 +735,73 @@ const allRows = playlistsQuery.data?.data ?? [];
             recPreviewQuery.isLoading ? (
               <p className="text-gray-500 dark:text-gray-400">Loading recommendations…</p>
             ) : recRows.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-gray-200 dark:border-gray-700 text-left text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                      <th className="py-2 pr-3 w-10">#</th>
-                      <th className="py-2 pr-3">Song</th>
-                      <th className="py-2 pr-3 w-28">Predicted ELO</th>
-                      <th className="py-2 pr-3 w-24">Artist ELO</th>
-                      <th className="py-2 pr-3 w-24">Popularity</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recRows.map((r) => (
-                      <tr key={r.isrc || r.position} className="border-b border-gray-100 dark:border-gray-700/50 last:border-0">
-                        <td className="py-2 pr-3 text-gray-500 dark:text-gray-400 font-mono">{r.position}</td>
-                        <td className="py-2 pr-3 text-gray-900 dark:text-white font-medium">{r.trackArtist || '—'}</td>
-                        <td className="py-2 pr-3 text-gray-700 dark:text-gray-300 font-mono">
-                          {r.predictedElo != null ? Math.round(r.predictedElo) : '—'}
-                        </td>
-                        <td className="py-2 pr-3 text-gray-700 dark:text-gray-300 font-mono">
-                          {r.artistElo != null ? Math.round(r.artistElo) : '—'}
-                        </td>
-                        <td className="py-2 pr-3 text-gray-700 dark:text-gray-300 font-mono">
-                          {r.popularity != null ? r.popularity : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="space-y-2">
+                {recActionError && (
+                  <p className="text-xs text-red-600 dark:text-red-400">{recActionError}</p>
+                )}
+                {recRows.map((r) => {
+                  const isPending = !!r.isrc && pendingRecIsrc === r.isrc;
+                  const predElo = r.predictedElo != null ? Math.round(r.predictedElo) : '—';
+                  const artistElo = r.artistElo != null ? Math.round(r.artistElo) : '—';
+                  const pop = r.popularity != null ? r.popularity : '—';
+                  const title = r.trackName || r.trackArtist || '—';
+                  const meta = `${r.artistName || '—'} · Pred ${predElo} · Artist ${artistElo} · Pop ${pop}`;
+                  return (
+                    <div
+                      key={r.isrc || r.position}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40 px-3 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-gray-900 dark:text-white truncate">
+                          {title}
+                        </p>
+                        <p className="text-xs text-gray-600 dark:text-gray-400 truncate mt-0.5">
+                          {meta}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          aria-label={`Promote ${title}`}
+                          title="Promote to playlist"
+                          disabled={!r.isrc || isPending}
+                          onClick={() =>
+                            selectedPlaylistId &&
+                            r.isrc &&
+                            promoteRecMutation.mutate({
+                              playlistId: selectedPlaylistId,
+                              isrc: r.isrc,
+                            })
+                          }
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                        >
+                          <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Soft reject ${title}`}
+                          title="Soft reject recommendation"
+                          disabled={!r.isrc || isPending}
+                          onClick={() =>
+                            selectedPlaylistId &&
+                            r.isrc &&
+                            softRejectRecMutation.mutate({
+                              playlistId: selectedPlaylistId,
+                              isrc: r.isrc,
+                            })
+                          }
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/60 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                        >
+                          <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <p className="text-gray-500 dark:text-gray-400">No recommendations generated yet for this playlist</p>

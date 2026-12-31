@@ -465,6 +465,16 @@ export const API = {
       fetchAPI<RecommendationPreviewResponse>(
         `/api/music/recommendations/preview?playlist_id=${encodeURIComponent(playlistId)}`
       ),
+    promoteRecommendation: (playlistId: string, isrc: string) =>
+      fetchAPI<MusicActionResponse>("/api/music/recommendations/promote", {
+        method: "POST",
+        body: JSON.stringify({ playlistId, isrc }),
+      }),
+    softRejectRecommendation: (playlistId: string, isrc: string) =>
+      fetchAPI<MusicActionResponse>("/api/music/recommendations/soft-reject", {
+        method: "POST",
+        body: JSON.stringify({ playlistId, isrc }),
+      }),
     reconcileShuffleConfig: (playlistId: string, body: ShuffleConfigBody) =>
       fetchAPI<{ ok: boolean; message: string }>(
         `/api/music/shuffle/config?playlist_id=${encodeURIComponent(playlistId)}`,
