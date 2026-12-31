@@ -14,6 +14,7 @@
  * endpoint is needed for two known items.
  */
 
+import type { ComponentType } from 'react';
 import type { DayEntry, LogEntryRequest } from './food-contract';
 
 /** Request body the home page sends to log a quick-add food today. */
@@ -48,4 +49,54 @@ export function toLogEntryRequest(
     unit: button.unit,
     logged_at: undefined,
   };
+}
+
+/** Single row from `logging.health_checks` (latest per check_name). */
+export interface HealthCheckRow {
+  check_id: number;
+  check_time_utc: string;
+  check_name: string;
+  status: 'ok' | 'warn' | 'critical' | string;
+  value: number | string | null;
+  message: string | null;
+}
+
+/** Response from `GET /api/admin/health-checks`. */
+export interface HealthChecksResponse {
+  overall: 'ok' | 'warn' | 'critical' | 'unknown';
+  passing_count: number;
+  total_count: number;
+  checks: HealthCheckRow[];
+}
+
+/** Single 15-minute point in the rolling 24-hour calorie balance series. */
+export interface CalorieDeficitPoint {
+  ts_utc: string;
+  balance_kcal: number;
+}
+
+/** Food or activity event marker inside the rolling 24-hour window. */
+export interface CalorieDeficitEvent {
+  ts_utc: string;
+  type: 'food' | 'activity';
+  label: string;
+  kcal: number;
+}
+
+/** Response from `GET /api/health/calorie-deficit`. */
+export interface CalorieDeficitResponse {
+  current_deficit_kcal: number | null;
+  base_rate_kcal_per_day: number | null;
+  base_rate_source: 'adaptive' | 'body_comp_fallback' | 'unavailable';
+  series: CalorieDeficitPoint[];
+  events: CalorieDeficitEvent[];
+}
+
+/** Descriptor for a modular home screen tile in the registry. */
+export interface HomeTileDefinition {
+  id: string;
+  order: number;
+  span?: 'compact' | 'full';
+  visibleWhen?: (now: Date) => boolean;
+  Component: ComponentType;
 }

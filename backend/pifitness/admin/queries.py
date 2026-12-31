@@ -616,6 +616,60 @@ def get_db_size_breakdown() -> Sequence[Dict[str, Any]]:
     result = sql_to_dict(sql)
     return result if result else []
 
+
+def get_latest_health_checks() -> Dict[str, Any]:
+    """
+    Retrieve the latest database health check result per check_name.
+
+    Returns:
+        Dict[str, Any]: Overall status ("ok" | "warn" | "critical" | "unknown"),
+        passing_count, total_count, and the list of latest check rows.
+    """
+    sql = """
+        SELECT DISTINCT ON (check_name)
+               check_id,
+               check_time_utc,
+               check_name,
+               status,
+               value,
+               message
+        FROM logging.health_checks
+        ORDER BY check_name, check_time_utc DESC, check_id DESC
+    """
+    rows = sql_to_dict(sql)
+    checks = list(rows) if rows else []
+
+    if not checks:
+        return {
+            "overall": "unknown",
+            "passing_count": 0,
+            "total_count": 0,
+            "checks": [],
+        }
+
+    severity_rank = {"ok": 0, "warn": 1, "critical": 2}
+    overall = "ok"
+    passing_count = 0
+
+    for row in checks:
+        status = str(row.get("status") or "").lower()
+        if status == "ok":
+            passing_count += 1
+        elif status not in severity_rank:
+            if overall == "ok":
+                overall = "unknown"
+        elif overall == "unknown":
+            overall = status
+        elif severity_rank[status] > severity_rank[overall]:
+            overall = status
+
+    return {
+        "overall": overall,
+        "passing_count": passing_count,
+        "total_count": len(checks),
+        "checks": checks,
+    }
+
 # ---------------------------------------------------------------------------
 # Log & Event History
 # ---------------------------------------------------------------------------
