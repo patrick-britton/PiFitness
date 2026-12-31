@@ -1,36 +1,36 @@
 {
-  "feature_id": "feat-improved-recommendations",
-  "title": "Improved Recommendations",
+  "feature_id": "feat-home-screen-tiles",
+  "title": "Home Screen tiles",
   "generated_at": "2026-12-31",
   "acceptance_criteria": [
     {
       "id": "AC-1",
-      "text": "Run recommendation refresh for a playlist with >5 tracks by the same artist or >2 tracks on the same album -> top 50 recommendations contain at most 5 songs from any single artist and at most 2 songs from any single album (covers B1)",
-      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/music/recommender.py backend/pifitness/music/rec_candidates.py",
+      "text": "Open `/` at `360x740` and `448x875` -> Home screen renders informative tiles via a modular tile registry (active calorie deficit, quick log, plus conditional failing-tasks and DB-health indicators when non-OK/non-zero) instead of the \"Wow, such empty\" placeholder (covers B1)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-2",
-      "text": "Open `/music`, select a playlist with `Generate Rec` enabled, view the Recommendations preview at 360x740 and 448x875 -> each entry renders as a card with the song title on one non-wrapping line (truncated if long), `Artist · Pred ELO · Artist ELO · Pop` beneath it, and a green check button plus a red X button on the right (covers B2)",
+      "text": "Open `/` when background tasks have `is_active_failure = true`, then click the indicator -> Shows indicator icon with `<N> failing tasks` (hidden when N = 0); clicking displays each failing task with its `consecutive_failures` count (covers B2)",
       "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     },
     {
       "id": "AC-3",
-      "text": "Click the green check button on a recommendation preview card -> the song is promoted into the parent playlist (locally and on Spotify when available), recorded as promoted, removed from the recommendation set, and disappears immediately from the preview list (covers B2)",
-      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/music/router.py",
+      "text": "Open `/` and click the DB health icon when overall status is not `ok` -> Hidden when `ok`; shows a database symbol colored yellow (`warn`), red (`critical`), or black (`unknown`). Clicking shows passing count (`X/Y`) and per-check status, value, message, and timestamp to determine next action (covers B3)",
+      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/admin/router.py",
       "done": false
     },
     {
       "id": "AC-4",
-      "text": "Click the red X button on a recommendation preview card -> the song is soft-rejected (written to `music.playlist_recommendation_exclusions`), removed from the recommendation set (and `(r)` Spotify playlist when available), and disappears immediately from the preview list (covers B2)",
-      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/music/router.py",
+      "text": "Open `/` and click the active calorie deficit tile -> Shows current rolling-24h net active calorie deficit in kcal (positive after eating, negative when fasting or after a workout) using the on-demand 28-day adaptive base rate with body-composition formula fallback; clicking shows a rolling 24h line chart starting at `0` in 15-minute increments declining smoothly between events, splitting activities > 15 min across buckets, with hover/tap reference markers for food and activity events (covers B4)",
+      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/health/router.py",
       "done": false
     },
     {
       "id": "AC-5",
-      "text": "Run recommendation refresh for a playlist containing rated seed tracks and unrated-artist candidates -> candidates with no rated artist ELO are scored using the similarity-weighted ELO of the seed track/artist(s) that suggested them rather than defaulting flatly to `playlist_avg_elo` or `1500.0` (covers B1)",
-      "auto": "C:\\Users\\rickb\\vsprojects\\pifitness\\.venv\\Scripts\\python.exe -m py_compile backend/pifitness/music/recommender.py backend/pifitness/music/rec_candidates.py",
+      "text": "In the quick-log tile on `/`, click Coffee, Smoothie, and `+` -> Coffee and Smoothie log their diary entries with confirmation text (same as before); `+` opens the same `AddEntry` flow as the top `+` button in the Food Diary without modifying `/food` (covers B5)",
+      "auto": "frontend\\pifitness\\node_modules\\.bin\\tsc.cmd --noEmit -p frontend\\pifitness\\tsconfig.json",
       "done": false
     }
   ]

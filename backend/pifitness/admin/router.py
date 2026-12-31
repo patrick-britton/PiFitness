@@ -37,6 +37,7 @@ from pifitness.admin.queries import (
     get_task_summary_chart,
     get_db_size_chart,
     get_db_size_breakdown,
+    get_latest_health_checks,
     get_task_logs,
     insert_task_configuration,
     get_task_performance_data,
@@ -1043,6 +1044,23 @@ async def get_db_size_breakdown_endpoint():
         raise HTTPException(
             status_code=500,
             detail=f"Failed to fetch DB size breakdown: {str(e)}",
+        )
+
+
+@router.get("/health-checks")
+async def get_health_checks_endpoint():
+    """
+    Get the latest database health check row per check_name and overall summary.
+
+    Returns:
+        Dict with overall status, passing_count, total_count, and checks list
+    """
+    try:
+        return get_latest_health_checks()
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to fetch health checks: {str(e)}",
         )
 
 

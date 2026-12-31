@@ -348,7 +348,7 @@ A bug linked to an AC is verified only by the human's UAT. No agent can mark it 
      - Gracefully stops PRD services and records active units/timers.
      - Atomically swaps clean PRD checkout in `/home/god/PiFitness`.
      - Reconciles dependencies outside app dir.
-     - Captures PRD rollback baseline dump (`prd_baseline_<ts>.dump`) if migrations pending.
+     - Captures PRD rollback baseline dump (`personal_fitness_<ts>.dump`) if migrations pending.
      - Applies pending migrations via `dbmate up`.
      - Starts PRD services and verifies public health URL.
      - Runs regression tests and live smoke tests against the deployed production stack.

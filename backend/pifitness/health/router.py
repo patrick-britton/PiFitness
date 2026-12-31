@@ -14,6 +14,7 @@ from pifitness.health.queries import (
     get_weight_viz_data,
     get_heart_rate_timeseries,
     get_sleep_data,
+    get_calorie_deficit_24h,
 )
 
 router = APIRouter(prefix="/api/health", tags=["health"])
@@ -93,4 +94,22 @@ async def get_sleep_data_endpoint(
         raise HTTPException(
             status_code=500,
             detail=f"Failed to fetch sleep data: {str(e)}",
+        )
+
+
+@router.get("/calorie-deficit")
+async def get_calorie_deficit_endpoint():
+    """
+    Get rolling 24-hour active calorie deficit series and base burn rate.
+
+    Returns:
+        Dict with current_deficit_kcal, base_rate_kcal_per_day,
+        base_rate_source, series, and events.
+    """
+    try:
+        return get_calorie_deficit_24h()
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to fetch calorie deficit data: {str(e)}",
         )

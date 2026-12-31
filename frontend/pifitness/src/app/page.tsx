@@ -2,53 +2,32 @@
 
 /**
  * Home Page
- * Placeholder page for the root route '/'
+ * Modular tile grid for the root route '/'.
  */
 
-import React, { useState } from 'react';
+import React, { useMemo } from 'react';
 import IsrcDupeHomeBanner from './components/IsrcDupeHomeBanner';
-import {
-  QUICK_LOG_BUTTONS,
-  toLogEntryRequest,
-} from '../lib/types/home-contract';
-import { API } from '../lib/api-client';
+import { getVisibleHomeTiles } from './components/home/tileRegistry';
 
 export default function HomePage() {
-  const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
-
-  const handleQuickLog = (button: typeof QUICK_LOG_BUTTONS[number]) => {
-    const request = toLogEntryRequest(button);
-    API.food.logEntry(request)
-      .then(() => {
-        setConfirmMsg(`Logged ${button.label}`);
-        setTimeout(() => setConfirmMsg(null), 3000);
-      })
-      .catch(console.error);
-  };
+  const tiles = useMemo(() => getVisibleHomeTiles(new Date()), []);
 
   return (
-    <div className="flex flex-col items-center min-h-screen bg-gray-50 dark:bg-gray-900 px-4 py-8">
-      <div className="w-full max-w-2xl">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 px-3 sm:px-4 py-6 overflow-x-hidden">
+      <div className="mx-auto w-full max-w-2xl space-y-3">
         <IsrcDupeHomeBanner />
-      </div>
-      <h1 className="text-3xl font-bold text-gray-900 dark:text-white mt-8">
-        Wow, such empty
-      </h1>
-      {confirmMsg && (
-        <p className="mt-6 text-sm text-green-700 dark:text-green-400">
-          {confirmMsg}
-        </p>
-      )}
-      <div className="flex gap-4 mt-8">
-        {QUICK_LOG_BUTTONS.map((button) => (
-          <button
-            key={button.id}
-            onClick={() => handleQuickLog(button)}
-            className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
-          >
-            {button.label}
-          </button>
-        ))}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {tiles.map((tile) => {
+            const TileComponent = tile.Component;
+            const spanClass = tile.span === 'compact' ? 'sm:col-span-1' : 'sm:col-span-2';
+            return (
+              <div key={tile.id} className={`${spanClass} empty:hidden min-w-0`}>
+                <TileComponent />
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

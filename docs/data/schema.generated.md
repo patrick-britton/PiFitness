@@ -1345,6 +1345,7 @@ Do not edit by hand. Regenerate with python tools/db/schema_map.py.
 | step_no | integer | NO |
 | instruction | text | NO |
 | timer_seconds | integer | YES |
+| timer_mode | text | NO |
 
 **Foreign keys:**
 - `recipe_id` -> `food.recipes.recipe_id` (recipe_steps_recipe_id_fkey)

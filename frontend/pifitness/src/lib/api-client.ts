@@ -9,6 +9,10 @@ import {
   ProcessStepEvent,
   ProcessCompleteEvent,
 } from './types/activity-processing';
+import type {
+  CalorieDeficitResponse,
+  HealthChecksResponse,
+} from './types/home-contract';
 import {
   ActivityReport,
   ActivitySearchMatch,
@@ -371,6 +375,7 @@ export const API = {
     getTaskSummaryChart: () => fetchAPI<ApiListResponse<any>>("/api/admin/db-info/task-summary"),
     getDbSizeChart: () => fetchAPI<ApiListResponse<any>>("/api/admin/db-info/db-size-chart"),
     getDbSizeBreakdown: () => fetchAPI<ApiListResponse<any>>("/api/admin/db-info/db-size-breakdown"),
+    getHealthChecks: () => fetchAPI<HealthChecksResponse>("/api/admin/health-checks"),
   },
 
   /**
@@ -391,6 +396,7 @@ export const API = {
       return fetchAPI<any[]>(`/api/health/sleep?${params.toString()}`);
     },
     getWeightTargets: () => fetchAPI<any[]>("/api/health/weight-targets"),
+    getCalorieDeficit: () => fetchAPI<CalorieDeficitResponse>("/api/health/calorie-deficit"),
   },
 
     /**
