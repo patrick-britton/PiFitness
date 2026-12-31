@@ -27,6 +27,7 @@ from pifitness.music.functions import (
 )
 from pifitness.integrations.spotify.provider import sql_rate_limited
 from pifitness.music.service import get_spotify_client_for_music
+from pifitness.music.rec_candidates import get_best_track_id_map
 from pifitness.music.queries import (
     add_isrc_to_local_playlist,
     add_into_current_ratings,
@@ -1079,6 +1080,108 @@ async def recommendations_preview(playlist_id: str):
         "count": len(rows),
         "targetPlaylistId": target_playlist_id,
     }
+
+
+class RecommendationDecisionBody(BaseModel):
+    playlistId: str
+    isrc: str
+
+
+def _lookup_recommendation_context(
+    playlist_id: str, isrc: str
+) -> tuple[str | None, str | None, str, float]:
+    """Return (rec_playlist_id, track_id, track_name, predicted_elo) for a recommendation row."""
+    rec_rel = sql_to_dict(
+        "SELECT child_playlist_id FROM music.playlist_relationships "
+        "WHERE parent_playlist_id = %s AND child_playlist_type = 'recommendation' "
+        "LIMIT 1",
+        (playlist_id,),
+    ) or []
+    rec_playlist_id = rec_rel[0].get("child_playlist_id") if rec_rel else None
+
+    rec_rows = sql_to_dict(
+        "SELECT track_name_clean, elo_track_predicted "
+        "FROM music.track_recommendations "
+        "WHERE playlist_id = %s AND isrc = %s "
+        "LIMIT 1",
+        (playlist_id, isrc),
+    ) or []
+    track_name = (rec_rows[0].get("track_name_clean") or isrc) if rec_rows else isrc
+    raw_elo = rec_rows[0].get("elo_track_predicted") if rec_rows else None
+    predicted_elo = float(raw_elo) if raw_elo is not None else 1500.0
+
+    best_track_map = get_best_track_id_map([isrc])
+    track_id = best_track_map.get(isrc)
+    return rec_playlist_id, track_id, track_name, predicted_elo
+
+
+@router.post("/recommendations/promote")
+async def recommendations_promote(body: RecommendationDecisionBody):
+    """
+    Promote a recommended track to its parent playlist.
+
+    Adds the track locally and on Spotify when available, records the promotion
+    decision, removes it from the recommendation set and Spotify (r) playlist,
+    and seeds a rating using the predicted ELO (default 1500.0).
+    """
+    parent_id = body.playlistId.strip()
+    isrc = body.isrc.strip()
+    if not parent_id or not isrc:
+        return {"ok": False, "message": "playlistId and isrc are required"}
+
+    rec_playlist_id, track_id, track_name, predicted_elo = (
+        _lookup_recommendation_context(parent_id, isrc)
+    )
+
+    try:
+        add_isrc_to_local_playlist(parent_id, isrc)
+    except Exception:
+        pass
+
+    sp = get_spotify_client_for_music()
+    if sp:
+        if track_id:
+            try:
+                sp.playlist_add_items(parent_id, [track_id])
+            except Exception:
+                pass
+        _remove_track_from_rec_playlist(sp, {"playlistId": rec_playlist_id}, track_id)
+
+    record_recommendation_decision(parent_id, isrc, was_promoted=True)
+    remove_recommendation(parent_id, isrc)
+
+    try:
+        add_into_current_ratings(parent_id, isrc, predicted_elo)
+    except Exception:
+        pass
+
+    return {"ok": True, "message": f"{track_name} added to playlist"}
+
+
+@router.post("/recommendations/soft-reject")
+async def recommendations_soft_reject(body: RecommendationDecisionBody):
+    """
+    Soft-reject a recommended track.
+
+    Writes a recommendation exclusion carrying the predicted ELO rating and
+    removes the track from the recommendation set and Spotify (r) playlist.
+    """
+    parent_id = body.playlistId.strip()
+    isrc = body.isrc.strip()
+    if not parent_id or not isrc:
+        return {"ok": False, "message": "playlistId and isrc are required"}
+
+    rec_playlist_id, track_id, track_name, predicted_elo = (
+        _lookup_recommendation_context(parent_id, isrc)
+    )
+
+    add_soft_rejection_exclusion(parent_id, isrc, predicted_elo)
+    remove_recommendation(parent_id, isrc)
+
+    sp = get_spotify_client_for_music()
+    _remove_track_from_rec_playlist(sp, {"playlistId": rec_playlist_id}, track_id)
+
+    return {"ok": True, "message": f"{track_name} excluded from future recommendations"}
 
 
 @router.post("/shuffle/config")

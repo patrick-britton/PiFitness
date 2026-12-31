@@ -20,6 +20,8 @@ from pifitness.music.rec_candidates import (
 logger = logging.getLogger(__name__)
 
 _RECOMMENDATION_TARGET_COUNT = 50
+_MAX_PER_ARTIST = 5
+_MAX_PER_ALBUM = 2
 _MAX_POST_RANK_SPOTIFY_LOOKUPS = 100
 _DEFAULT_ELO = 1500.0
 
@@ -64,11 +66,12 @@ def _get_child_playlist_track_count(child_playlist_id: str, sp: Any) -> int:
 
 def _score_candidate(candidate: dict[str, Any], playlist_avg_elo: float) -> dict[str, Any]:
     """Compute elo_track_linear and elo_track_predicted from external and ELO features."""
-    base_elo = (
-        float(candidate["artist_elo"])
-        if candidate.get("artist_elo") is not None
-        else playlist_avg_elo
-    )
+    if candidate.get("artist_elo") is not None:
+        base_elo = float(candidate["artist_elo"])
+    elif candidate.get("seed_elo") is not None:
+        base_elo = float(candidate["seed_elo"])
+    else:
+        base_elo = playlist_avg_elo
     sim = min(max(float(candidate.get("neighbor_similarity") or 0.0), 0.0), 1.0)
     tag_overlap = min(max(float(candidate.get("tag_overlap") or 0.0), 0.0), 1.0)
     pop_norm = min(max(float(candidate.get("popularity") or 0.0), 0.0), 100.0) / 100.0
@@ -196,10 +199,24 @@ def refresh_all_recommendations(
 
             top_candidates: list[dict[str, Any]] = []
             seen_isrcs: set[str] = set()
+            artist_counts: dict[str, int] = {}
+            album_counts: dict[str, int] = {}
             spotify_lookups = 0
             for cand in scored:
                 if len(top_candidates) >= _RECOMMENDATION_TARGET_COUNT:
                     break
+                pre_artist_id = cand.get("artist_id")
+                pre_artist_name = (cand.get("artist_name") or "").strip().lower()
+                pre_artist_key = (
+                    f"id:{pre_artist_id}"
+                    if pre_artist_id
+                    else (f"name:{pre_artist_name}" if pre_artist_name else None)
+                )
+                if pre_artist_key and artist_counts.get(pre_artist_key, 0) >= _MAX_PER_ARTIST:
+                    continue
+                pre_album_id = cand.get("album_id")
+                if pre_album_id and album_counts.get(pre_album_id, 0) >= _MAX_PER_ALBUM:
+                    continue
                 needs_lookup = not (cand.get("track_id") and cand.get("isrc"))
                 if needs_lookup:
                     if sp is None or spotify_lookups >= _MAX_POST_RANK_SPOTIFY_LOOKUPS:
@@ -215,7 +232,23 @@ def refresh_all_recommendations(
                     resolved["isrc"] = isrc
                 if isrc in excluded_isrcs or isrc in seen_isrcs:
                     continue
+                res_artist_id = resolved.get("artist_id")
+                res_artist_name = (resolved.get("artist_name") or "").strip().lower()
+                artist_key = (
+                    f"id:{res_artist_id}"
+                    if res_artist_id
+                    else (f"name:{res_artist_name}" if res_artist_name else None)
+                )
+                if artist_key and artist_counts.get(artist_key, 0) >= _MAX_PER_ARTIST:
+                    continue
+                album_id = resolved.get("album_id")
+                if album_id and album_counts.get(album_id, 0) >= _MAX_PER_ALBUM:
+                    continue
                 seen_isrcs.add(isrc)
+                if artist_key:
+                    artist_counts[artist_key] = artist_counts.get(artist_key, 0) + 1
+                if album_id:
+                    album_counts[album_id] = album_counts.get(album_id, 0) + 1
                 top_candidates.append(resolved)
 
             if not top_candidates:
