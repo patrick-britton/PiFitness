@@ -100,3 +100,58 @@ export interface HomeTileDefinition {
   visibleWhen?: (now: Date) => boolean;
   Component: ComponentType;
 }
+
+/** Single timestamped weight point in pounds. */
+export interface WeightPoint {
+  ts_utc: string;
+  weight_lb: number;
+}
+
+/** Step-function weight target period starting at start_ts_utc. */
+export interface WeightTargetPeriod {
+  start_ts_utc: string;
+  end_ts_utc: string | null;
+  weight_lb: number;
+  target_date: string | null;
+}
+
+/** Response from `GET /api/health/weight-summary`. */
+export interface WeightSummaryResponse {
+  latest_weight_lb: number | null;
+  latest_ts_utc: string | null;
+  delta_7d_lb: number | null;
+  streak_days: number;
+  sparkline_7d: WeightPoint[];
+  history_30d: WeightPoint[];
+  target_periods: WeightTargetPeriod[];
+  projection: WeightPoint[];
+  y_axis_bounds: { min_lb: number; max_lb: number } | null;
+}
+
+/** Request payload for `POST /api/health/dimensions` (values in centimeters). */
+export interface BodyDimensionsRequest {
+  butt_cm: number;
+  waist_cm: number;
+  stomach_cm: number;
+  chest_cm: number;
+}
+
+/** Request payload for `POST /api/health/weight-targets`. */
+export interface WeightTargetRequest {
+  weight_lb: number;
+  target_date?: string | null;
+}
+
+/** Request payload for `POST /api/health/training-cycles`. */
+export interface TrainingCycleRequest {
+  cycle_start_date: string;
+  cycle_name?: string | null;
+}
+
+/** Response from `POST /api/health/photos`. */
+export interface PhotoUploadResponse {
+  photo_type: 'front' | 'side';
+  file_name: string;
+  captured_at_utc: string;
+  metadata_json: Record<string, unknown>;
+}

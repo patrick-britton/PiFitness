@@ -184,3 +184,4 @@ Out-of-scope findings and deferred enhancements. Agents append new items at the 
   - Must maintain transaction safety and connection handling.
 - **Verification Plan:**
   - Verify that both `elevation_m_smooth` and `elevation_reference` columns in `activities.activity_details_distance` are populated correctly. Run `test_process_generator_events.py` to confirm generator compatibility.
+| B31 | Feature workflow/DEVHUB deletes .features/design_reference/ folder on feature completion; it should empty contents only and keep the folder. | fd.py backlog add | - | Small | open | - |

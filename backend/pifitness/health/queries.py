@@ -6,6 +6,7 @@ Database query functions extracted from frontend_functions/health_module.py.
 These functions return plain Python data structures with no Streamlit dependencies.
 """
 
+import json
 from typing import List, Dict, Any, Optional, Union, Sequence
 from datetime import datetime, date, timedelta, timezone
 from pifitness.core.db import qec, sql_to_dict
@@ -16,38 +17,67 @@ def get_weight_targets() -> Sequence[Dict[str, Any]]:
     Retrieve weight targets from the database.
 
     Returns:
-        List[Dict[str, Any]]: List of weight target records with ts_utc and weight_lb fields.
-        Each record contains the timestamp and weight in pounds.
+        List[Dict[str, Any]]: List of weight target records with ts_utc, weight_lb, and target_date fields.
     """
     tgt_sql = '''
-    SELECT ts_utc, round(weight_total_g*0.00220462,1) as weight_lb
+    SELECT ts_utc, round(weight_total_g*0.00220462,1) as weight_lb, target_date
     FROM health.weight_target
     ORDER BY ts_utc DESC
     '''
     result = sql_to_dict(tgt_sql)
     return result if result else []
 
-def add_weight_target(date: str, weight_lb: float) -> Union[str, List[str]]:
+def add_weight_target(
+    date: str,
+    weight_lb: float,
+    target_date: Optional[str] = None,
+) -> Union[str, List[str]]:
     """
     Add a new weight target to the database.
 
     Args:
-        date (str): Date string in format 'YYYY-MM-DD'
+        date (str): Effective start date string in format 'YYYY-MM-DD'
         weight_lb (float): Weight in pounds
+        target_date (Optional[str]): Optional goal attainment date string in format 'YYYY-MM-DD'
 
     Returns:
         Union[str, List[str]]: Result message from the database operation
     """
-    # Convert pounds to grams for database storage
     weight_g = int(round(weight_lb / 0.00220462, 0))
+    normalized_target_date = target_date.strip() if target_date and target_date.strip() else None
 
     sql = '''
-    INSERT INTO health.weight_target (ts_utc, weight_total_g)
-    VALUES (%s::TIMESTAMPTZ, %s)
+    INSERT INTO health.weight_target (ts_utc, weight_total_g, target_date)
+    VALUES (%s::TIMESTAMPTZ, %s, %s::DATE)
     ON CONFLICT (ts_utc) DO UPDATE SET
-    weight_total_g = EXCLUDED.weight_total_g
+        weight_total_g = EXCLUDED.weight_total_g,
+        target_date = EXCLUDED.target_date
     '''
-    result = qec(sql, [date, weight_g])
+    result = qec(sql, [date, weight_g, normalized_target_date])
+    return result if result else "Success"
+
+def add_training_cycle(
+    cycle_start_date: str,
+    cycle_name: Optional[str] = None,
+) -> Union[str, List[str]]:
+    """
+    Add or update a training cycle start date and name.
+
+    Args:
+        cycle_start_date (str): Date string in format 'YYYY-MM-DD'
+        cycle_name (Optional[str]): Optional cycle name; defaults to 'Cycle YYYY-MM-DD'
+
+    Returns:
+        Union[str, List[str]]: Result message from the database operation
+    """
+    effective_name = cycle_name.strip() if cycle_name and cycle_name.strip() else f"Cycle {cycle_start_date}"
+    sql = '''
+    INSERT INTO activities.training_cycle_dates (cycle_start_utc, cycle_name)
+    VALUES (%s::TIMESTAMPTZ, %s)
+    ON CONFLICT (cycle_start_utc) DO UPDATE SET
+        cycle_name = EXCLUDED.cycle_name
+    '''
+    result = qec(sql, [cycle_start_date, effective_name])
     return result if result else "Success"
 
 def get_weight_viz_data(
@@ -81,22 +111,31 @@ def get_weight_viz_data(
     result = sql_to_dict(sql)
     return result if result else []
 
-def add_photo_metadata(photo_type: str, file_name: str) -> Union[str, List[str]]:
+def add_photo_metadata(
+    photo_type: str,
+    file_name: str,
+    captured_at_utc: Optional[datetime] = None,
+    metadata_json: Optional[Dict[str, Any]] = None,
+) -> Union[str, List[str]]:
     """
     Add photo metadata to the database.
 
     Args:
         photo_type (str): Type of photo ('front' or 'side')
         file_name (str): Name of the photo file
+        captured_at_utc (Optional[datetime]): Capture timestamp in UTC
+        metadata_json (Optional[Dict[str, Any]]): Scraped image/EXIF metadata
 
     Returns:
         Union[str, List[str]]: Result message from the database operation
     """
+    ts = captured_at_utc if captured_at_utc is not None else datetime.now(timezone.utc)
+    meta_str = json.dumps(metadata_json) if metadata_json is not None else None
     ins_sql = '''
-    INSERT INTO health.photo_metadata (photo_type, file_name)
-    VALUES (%s, %s)
+    INSERT INTO health.photo_metadata (captured_at_utc, photo_type, file_name, metadata_json)
+    VALUES (%s, %s, %s, %s::jsonb)
     '''
-    result = qec(ins_sql, [photo_type, file_name])
+    result = qec(ins_sql, [ts, photo_type, file_name, meta_str])
     return result if result else "Success"
 
 def add_body_dimensions(
@@ -104,7 +143,7 @@ def add_body_dimensions(
     waist_cm: float,
     stomach_cm: float,
     chest_cm: float,
-    neck_cm: float
+    neck_cm: Optional[float] = None,
 ) -> Union[str, List[str]]:
     """
     Add body dimension measurements to the database.
@@ -114,7 +153,7 @@ def add_body_dimensions(
         waist_cm (float): Waist circumference in centimeters
         stomach_cm (float): Stomach circumference in centimeters
         chest_cm (float): Chest circumference in centimeters
-        neck_cm (float): Neck circumference in centimeters
+        neck_cm (Optional[float]): Optional neck circumference in centimeters
 
     Returns:
         Union[str, List[str]]: Result message from the database operation
@@ -450,4 +489,278 @@ def get_calorie_deficit_24h() -> Dict[str, Any]:
         "base_rate_source": base_rate_source,
         "series": series,
         "events": events,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Weight Summary (homepage tile + modal)
+# ---------------------------------------------------------------------------
+
+_LB_PER_GRAM = 0.00220462
+_KCAL_PER_LB = 7700.0 / (_LB_PER_GRAM * 1000.0)  # ~3492.67 kcal/lb (matches 7,700 kcal/kg)
+_PROJECTION_MAX_LB_PER_DAY = 1.0
+_PROJECTION_FLOOR_LB = 170.0
+_PROJECTION_HORIZON_DAYS = 30
+
+
+def _compute_gap_daily_rate(
+    all_points: List[tuple[datetime, float]],
+    now: datetime,
+    local_tz: Any,
+) -> float:
+    """
+    Compute the average daily weight change (lb/day) across unlogged calendar
+    days over the past year, weighted by the number of missing days in each gap
+    between bordering known weigh-ins.
+    """
+    year_cutoff = now - timedelta(days=365)
+    by_day: Dict[date, float] = {}
+    for ts, weight_lb in all_points:
+        if ts >= year_cutoff:
+            by_day[ts.astimezone(local_tz).date()] = weight_lb
+
+    sorted_days = sorted(by_day.items())
+    if len(sorted_days) < 2:
+        return 0.0
+
+    total_missing_days = 0
+    weighted_change = 0.0
+    for (d1, w1), (d2, w2) in zip(sorted_days, sorted_days[1:]):
+        gap_days = (d2 - d1).days
+        if gap_days > 1:
+            missing_days = gap_days - 1
+            daily_change = (w2 - w1) / float(gap_days)
+            weighted_change += daily_change * missing_days
+            total_missing_days += missing_days
+
+    if total_missing_days <= 0:
+        return 0.0
+
+    avg_rate = weighted_change / float(total_missing_days)
+    return max(-_PROJECTION_MAX_LB_PER_DAY, min(_PROJECTION_MAX_LB_PER_DAY, avg_rate))
+
+
+def get_weight_summary() -> Dict[str, Any]:
+    """
+    Compute the homepage Weight tile and modal summary payload.
+
+    Returns latest weight (lb), 7-day delta, consecutive local-calendar-day
+    weigh-in streak (ending today or yesterday), 7-day sparkline, 30-day
+    history, step-function target periods, a target-independent 30-day forward
+    projection capped at 1 lb/day and floored at 170 lb, and suggested y-axis
+    bounds.
+    """
+    now = datetime.now(timezone.utc)
+    local_tz = datetime.now().astimezone().tzinfo
+    today_local = datetime.now(local_tz).date()
+
+    weight_rows = sql_to_dict(
+        """
+        SELECT ts_utc, weight_total_g
+        FROM health.body_composition_raw
+        WHERE weight_total_g IS NOT NULL
+        ORDER BY ts_utc ASC
+        """
+    )
+
+    all_points: List[tuple[datetime, float]] = []
+    for row in (weight_rows or []):
+        ts = _as_utc(row.get("ts_utc"))
+        wg = row.get("weight_total_g")
+        if ts is None or wg is None:
+            continue
+        all_points.append((ts, float(wg) * _LB_PER_GRAM))
+
+    target_rows = sql_to_dict(
+        """
+        SELECT ts_utc, weight_total_g, target_date
+        FROM health.weight_target
+        ORDER BY ts_utc ASC
+        """
+    )
+
+    target_periods: List[Dict[str, Any]] = []
+    raw_targets: List[Dict[str, Any]] = []
+    for row in (target_rows or []):
+        ts = _as_utc(row.get("ts_utc"))
+        wg = row.get("weight_total_g")
+        if ts is None or wg is None:
+            continue
+        td = row.get("target_date")
+        raw_targets.append({
+            "ts": ts,
+            "weight_lb": round(float(wg) * _LB_PER_GRAM, 1),
+            "target_date": td.isoformat() if isinstance(td, (date, datetime)) else (str(td) if td else None),
+        })
+
+    for idx, tgt in enumerate(raw_targets):
+        end_ts = raw_targets[idx + 1]["ts"].isoformat() if idx + 1 < len(raw_targets) else None
+        target_periods.append({
+            "start_ts_utc": tgt["ts"].isoformat(),
+            "end_ts_utc": end_ts,
+            "weight_lb": tgt["weight_lb"],
+            "target_date": tgt["target_date"],
+        })
+
+    if not all_points:
+        target_vals = [t["weight_lb"] for t in target_periods]
+        y_bounds = (
+            {
+                "min_lb": round(min(target_vals) - 2.0, 1),
+                "max_lb": round(max(target_vals) + 2.0, 1),
+            }
+            if target_vals
+            else None
+        )
+        return {
+            "latest_weight_lb": None,
+            "latest_ts_utc": None,
+            "delta_7d_lb": None,
+            "streak_days": 0,
+            "sparkline_7d": [],
+            "history_30d": [],
+            "target_periods": target_periods,
+            "projection": [],
+            "y_axis_bounds": y_bounds,
+        }
+
+    latest_ts, latest_weight = all_points[-1]
+    latest_weight_lb = round(latest_weight, 1)
+
+    cutoff_7d = now - timedelta(days=7)
+    cutoff_30d = now - timedelta(days=31)
+
+    sparkline_7d = [
+        {"ts_utc": ts.isoformat(), "weight_lb": round(w, 1)}
+        for ts, w in all_points
+        if ts >= cutoff_7d
+    ]
+    history_30d = [
+        {"ts_utc": ts.isoformat(), "weight_lb": round(w, 1)}
+        for ts, w in all_points
+        if ts >= cutoff_30d
+    ]
+
+    prior_7d = [w for ts, w in all_points if ts <= latest_ts - timedelta(days=7)]
+    if prior_7d:
+        ref_weight_7d = prior_7d[-1]
+        delta_7d_lb: Optional[float] = round(latest_weight - ref_weight_7d, 1)
+    elif len(sparkline_7d) >= 2:
+        delta_7d_lb = round(latest_weight - sparkline_7d[0]["weight_lb"], 1)
+    else:
+        delta_7d_lb = None
+
+    weigh_dates = {ts.astimezone(local_tz).date() for ts, _ in all_points}
+    if today_local in weigh_dates:
+        cursor: Optional[date] = today_local
+    elif (today_local - timedelta(days=1)) in weigh_dates:
+        cursor = today_local - timedelta(days=1)
+    else:
+        cursor = None
+
+    streak_days = 0
+    while cursor is not None and cursor in weigh_dates:
+        streak_days += 1
+        cursor -= timedelta(days=1)
+
+    rate_lb_per_day = 0.0
+    base_rate, _ = _compute_base_rate(now)
+    proj_window_start = now - timedelta(days=28)
+    recent_points = [(ts, w) for ts, w in all_points if ts >= proj_window_start]
+
+    computed_from_calories = False
+    if base_rate is not None and base_rate > 0:
+        span_days = 28.0
+        food_rows = sql_to_dict(
+            """
+            SELECT COALESCE(SUM(kcal), 0) AS total_kcal, COUNT(*) AS entry_count
+            FROM food.diary_entries
+            WHERE logged_at >= %s AND logged_at <= %s
+            """,
+            [proj_window_start, now],
+        )
+        entry_count = int((food_rows[0].get("entry_count") if food_rows else 0) or 0)
+        if entry_count > 0:
+            act_rows = sql_to_dict(
+                """
+                SELECT COALESCE(SUM(GREATEST(0, COALESCE(calories, 0) - COALESCE(calories_bmr, 0))), 0) AS total_active_kcal
+                FROM activities.activities
+                WHERE start_time_utc >= %s AND start_time_utc <= %s
+                """,
+                [proj_window_start, now],
+            )
+            intake_kcal = float((food_rows[0].get("total_kcal") if food_rows else 0) or 0)
+            active_kcal = float((act_rows[0].get("total_active_kcal") if act_rows else 0) or 0)
+            daily_net_kcal = (intake_kcal - (base_rate * span_days + active_kcal)) / span_days
+            rate_lb_per_day = daily_net_kcal / _KCAL_PER_LB
+            computed_from_calories = True
+
+    if not computed_from_calories and len(recent_points) >= 2:
+        earliest_ts, earliest_w = recent_points[0]
+        span_days = (latest_ts - earliest_ts).total_seconds() / 86400.0
+        if span_days >= 1.0:
+            rate_lb_per_day = (latest_weight - earliest_w) / span_days
+
+    rate_lb_per_day = max(
+        -_PROJECTION_MAX_LB_PER_DAY,
+        min(_PROJECTION_MAX_LB_PER_DAY, rate_lb_per_day),
+    )
+
+    latest_local_date = latest_ts.astimezone(local_tz).date()
+    gap_to_today_days = (today_local - latest_local_date).days
+
+    projection: List[Dict[str, Any]] = []
+    if gap_to_today_days > 0:
+        gap_rate_lb_per_day = _compute_gap_daily_rate(all_points, now, local_tz)
+        for day in range(gap_to_today_days):
+            bridge_ts = latest_ts + timedelta(days=day)
+            bridge_lb = max(_PROJECTION_FLOOR_LB, latest_weight + gap_rate_lb_per_day * day)
+            projection.append({
+                "ts_utc": bridge_ts.isoformat(),
+                "weight_lb": round(bridge_lb, 1),
+            })
+        anchor_weight = max(
+            _PROJECTION_FLOOR_LB,
+            latest_weight + gap_rate_lb_per_day * gap_to_today_days,
+        )
+    else:
+        anchor_weight = latest_weight
+
+    for day in range(_PROJECTION_HORIZON_DAYS + 1):
+        proj_ts = now + timedelta(days=day)
+        proj_lb = max(_PROJECTION_FLOOR_LB, anchor_weight + rate_lb_per_day * day)
+        projection.append({
+            "ts_utc": proj_ts.isoformat(),
+            "weight_lb": round(proj_lb, 1),
+        })
+
+    all_values: List[float] = (
+        [p["weight_lb"] for p in history_30d]
+        + [p["weight_lb"] for p in projection]
+    )
+    for tgt in target_periods:
+        if tgt["end_ts_utc"] is None or tgt["end_ts_utc"] >= cutoff_30d.isoformat():
+            all_values.append(tgt["weight_lb"])
+
+    if all_values:
+        min_v = min(all_values)
+        max_v = max(all_values)
+        pad = max(2.0, (max_v - min_v) * 0.1)
+        y_axis_bounds: Optional[Dict[str, float]] = {
+            "min_lb": round(min_v - pad, 1),
+            "max_lb": round(max_v + pad, 1),
+        }
+    else:
+        y_axis_bounds = None
+
+    return {
+        "latest_weight_lb": latest_weight_lb,
+        "latest_ts_utc": latest_ts.isoformat(),
+        "delta_7d_lb": delta_7d_lb,
+        "streak_days": streak_days,
+        "sparkline_7d": sparkline_7d,
+        "history_30d": history_30d,
+        "target_periods": target_periods,
+        "projection": projection,
+        "y_axis_bounds": y_axis_bounds,
     }

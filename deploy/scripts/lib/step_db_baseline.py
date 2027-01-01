@@ -12,7 +12,7 @@ Required behavior:
 2. If no migrations pending: SKIPPED (no migrations pending), do not take a dump,
    leave the state clean.
 3. If migrations pending and state is clean: take a pg_dump -Fc from PRD to
-   personal_fitness_<UTC>.dump, record the path in the state file (baseline_dump=<path>),
+   prd_baseline_<UTC>.dump, record the path in the state file (baseline_dump=<path>),
    then set state to dirty. Register undo 'prd_db' BEFORE changing anything.
 4. If state is already dirty (crash recovery): restore the PRD database from the
    recorded baseline dump instead of capturing a new one. On success, set state to clean
@@ -34,7 +34,7 @@ from step_db_prepare import (HEARTBEAT, LONG_TIMEOUT, MAINT_DB, QUERY_TIMEOUT,
                              quote_literal, reason_from, utc_stamp)
 from step_migrate import migration_files
 
-PRD_BASELINE_PREFIX = "personal_fitness_"
+PRD_BASELINE_PREFIX = "prd_baseline_"
 LIST_LIMIT = 40
 
 
