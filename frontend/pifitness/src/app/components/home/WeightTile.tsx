@@ -134,10 +134,10 @@ export default function WeightTile() {
       .map((p) => ({ x: new Date(p.ts_utc).getTime(), y: p.weight_lb }))
       .filter((p) => !Number.isNaN(p.x));
 
-    const allX = [...historyPoints.map((p) => p.x), ...projectionPoints.map((p) => p.x)];
-    const nowMs = Date.now();
-    const windowStartMs = allX.length > 0 ? Math.min(...allX) : nowMs - 30 * 86_400_000;
-    const windowEndMs = allX.length > 0 ? Math.max(...allX) : nowMs + 30 * 86_400_000;
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const windowStartMs = todayStart.getTime() - 31 * 86_400_000;
+    const windowEndMs = todayStart.getTime() + 30 * 86_400_000;
 
     const targetPoints = buildTargetStepSeries(targetPeriods, windowStartMs, windowEndMs);
 
@@ -198,6 +198,8 @@ export default function WeightTile() {
         scales: {
           x: {
             type: 'time',
+            min: windowStartMs,
+            max: windowEndMs,
             time: {
               unit: 'day',
               displayFormats: {

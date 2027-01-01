@@ -503,6 +503,43 @@ _PROJECTION_FLOOR_LB = 170.0
 _PROJECTION_HORIZON_DAYS = 30
 
 
+def _compute_gap_daily_rate(
+    all_points: List[tuple[datetime, float]],
+    now: datetime,
+    local_tz: Any,
+) -> float:
+    """
+    Compute the average daily weight change (lb/day) across unlogged calendar
+    days over the past year, weighted by the number of missing days in each gap
+    between bordering known weigh-ins.
+    """
+    year_cutoff = now - timedelta(days=365)
+    by_day: Dict[date, float] = {}
+    for ts, weight_lb in all_points:
+        if ts >= year_cutoff:
+            by_day[ts.astimezone(local_tz).date()] = weight_lb
+
+    sorted_days = sorted(by_day.items())
+    if len(sorted_days) < 2:
+        return 0.0
+
+    total_missing_days = 0
+    weighted_change = 0.0
+    for (d1, w1), (d2, w2) in zip(sorted_days, sorted_days[1:]):
+        gap_days = (d2 - d1).days
+        if gap_days > 1:
+            missing_days = gap_days - 1
+            daily_change = (w2 - w1) / float(gap_days)
+            weighted_change += daily_change * missing_days
+            total_missing_days += missing_days
+
+    if total_missing_days <= 0:
+        return 0.0
+
+    avg_rate = weighted_change / float(total_missing_days)
+    return max(-_PROJECTION_MAX_LB_PER_DAY, min(_PROJECTION_MAX_LB_PER_DAY, avg_rate))
+
+
 def get_weight_summary() -> Dict[str, Any]:
     """
     Compute the homepage Weight tile and modal summary payload.
@@ -591,7 +628,7 @@ def get_weight_summary() -> Dict[str, Any]:
     latest_weight_lb = round(latest_weight, 1)
 
     cutoff_7d = now - timedelta(days=7)
-    cutoff_30d = now - timedelta(days=30)
+    cutoff_30d = now - timedelta(days=31)
 
     sparkline_7d = [
         {"ts_utc": ts.isoformat(), "weight_lb": round(w, 1)}
@@ -669,10 +706,29 @@ def get_weight_summary() -> Dict[str, Any]:
         min(_PROJECTION_MAX_LB_PER_DAY, rate_lb_per_day),
     )
 
+    latest_local_date = latest_ts.astimezone(local_tz).date()
+    gap_to_today_days = (today_local - latest_local_date).days
+
     projection: List[Dict[str, Any]] = []
+    if gap_to_today_days > 0:
+        gap_rate_lb_per_day = _compute_gap_daily_rate(all_points, now, local_tz)
+        for day in range(gap_to_today_days):
+            bridge_ts = latest_ts + timedelta(days=day)
+            bridge_lb = max(_PROJECTION_FLOOR_LB, latest_weight + gap_rate_lb_per_day * day)
+            projection.append({
+                "ts_utc": bridge_ts.isoformat(),
+                "weight_lb": round(bridge_lb, 1),
+            })
+        anchor_weight = max(
+            _PROJECTION_FLOOR_LB,
+            latest_weight + gap_rate_lb_per_day * gap_to_today_days,
+        )
+    else:
+        anchor_weight = latest_weight
+
     for day in range(_PROJECTION_HORIZON_DAYS + 1):
-        proj_ts = latest_ts + timedelta(days=day)
-        proj_lb = max(_PROJECTION_FLOOR_LB, latest_weight + rate_lb_per_day * day)
+        proj_ts = now + timedelta(days=day)
+        proj_lb = max(_PROJECTION_FLOOR_LB, anchor_weight + rate_lb_per_day * day)
         projection.append({
             "ts_utc": proj_ts.isoformat(),
             "weight_lb": round(proj_lb, 1),
