@@ -125,6 +125,7 @@ class DevHubApp:
             ("Open Request Form", self._open_request_form, CARD),
             ("Open UAT Form", self._open_uat_form, CARD),
             ("Stop Local Services", self._stop_local_services_action, CARD),
+            ("Pre Deployment Checks", lambda: self._start_action("pre_deploy_checks"), ACCENT),
             ("Migrate to Test", lambda: self._start_action("migrate_to_test"), ACCENT),
             ("Merge & Deploy PRD", self._confirm_merge_prd, WARN),
             ("Migrate to PRD (Direct)", self._confirm_direct_prd, WARN),
@@ -504,6 +505,34 @@ class DevHubApp:
                 if action == "prep_dev_env":
                     log_fn("Running tools/refresh_dev.ps1 ...", "heading")
                     ok, msg = _run_cmd(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(dev_hub.REFRESH_DEV_PS1)])
+                elif action == "pre_deploy_checks":
+                    log_fn("=== Pre Deployment Checks ===", "heading")
+                    results: list[tuple[str, bool, str]] = []
+
+                    log_fn("\n[1/3] Checking dbmate migration structure (deploy/migrations/*.sql) ...", "heading")
+                    dbmate_ok, dbmate_errs = dev_hub.validate_dbmate_migrations(log_fn)
+                    results.append(("dbmate migrations", dbmate_ok, f"{len(dbmate_errs)} error(s)" if not dbmate_ok else "all valid"))
+
+                    log_fn("\n[2/3] Running backend regression tests (pytest -m 'not live') ...", "heading")
+                    pytest_ok, _ = _run_cmd([str(dev_hub.PYTHON), "-m", "pytest", "-m", "not live", "-q"])
+                    results.append(("Backend pytest", pytest_ok, "exit 0" if pytest_ok else "failed"))
+
+                    log_fn("\n[3/3] Running frontend type check (tsc --noEmit) ...", "heading")
+                    tsc_bin = dev_hub.REPO_ROOT / "frontend" / "pifitness" / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
+                    if tsc_bin.is_file():
+                        tsc_ok, _ = _run_cmd([str(tsc_bin), "--noEmit", "-p", str(dev_hub.REPO_ROOT / "frontend" / "pifitness" / "tsconfig.json")])
+                        results.append(("Frontend tsc", tsc_ok, "exit 0" if tsc_ok else "failed"))
+                    else:
+                        log_fn(f"tsc binary not found at {tsc_bin}", "warn")
+                        results.append(("Frontend tsc", False, "tsc not found"))
+
+                    log_fn("\n=== Pre Deployment Summary ===", "heading")
+                    ok = True
+                    for name, passed, detail in results:
+                        log_fn(f"  [{'PASS' if passed else 'FAIL'}] {name}: {detail}", "ok" if passed else "error")
+                        if not passed:
+                            ok = False
+                    msg = "All Pre Deployment checks passed" if ok else "Pre Deployment checks failed — see logs above"
                 elif action == "migrate_to_test":
                     log_fn("Running PiFitness Migration to Test (Pi test environment)...", "heading")
                     ok, msg = _run_cmd(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(dev_hub.BOOTSTRAP_PS1), "-Environment", "test"])

@@ -48,7 +48,6 @@ if str(WORKFLOW_DIR) not in sys.path:
 import request_form
 import uat_launcher
 
-HTML_PATH = WORKFLOW_DIR / "dev_hub.html"
 GATE_STATE_FILE = REPO_ROOT / ".features" / "devhub_gate.json"
 DESCRIPTIONS_DIR = REPO_ROOT / ".features" / "descriptions"
 DESIGNS_ACTIVE_DIR = REPO_ROOT / ".features" / "designs_active"
@@ -739,12 +738,11 @@ class DevHubHandler(BaseHTTPRequestHandler):
 
         clean_path = self.path.split("?")[0].rstrip("/") or "/"
 
-        # 1. DevHub Dashboard
+        # 1. Legacy root redirects to Request Form (desktop GUI is the primary UI)
         if clean_path in ("/", "/index.html"):
-            if not HTML_PATH.is_file():
-                self._send(404, b"dev_hub.html not found.", "text/plain")
-                return
-            self._send(200, HTML_PATH.read_bytes(), "text/html; charset=utf-8")
+            self.send_response(302)
+            self.send_header("Location", "/request")
+            self.end_headers()
             return
 
         # 2. Integrated Request Form
@@ -1338,9 +1336,6 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8760, help="Port to listen on (default: 8760).")
     parser.add_argument("--no-browser", action="store_true", help="Do not open a browser window.")
     args = parser.parse_args()
-
-    if not HTML_PATH.is_file():
-        raise SystemExit(f"Missing {HTML_PATH.name} next to this script.")
 
     port = args.port
     server = None
