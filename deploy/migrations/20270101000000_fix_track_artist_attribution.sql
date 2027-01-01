@@ -1,3 +1,5 @@
+-- migrate:up
+
 -- Fix track artist attribution across staging procedures and prioritize
 -- healing Various Artists (0LyfQWJT6nXafLPZqxe9Of) rows on make_recs playlists.
 
@@ -1113,3 +1115,14 @@ ORDER BY
     (on_rec_playlist AND has_va) DESC,
     has_va DESC,
     oldest_sync_at ASC NULLS FIRST;
+
+-- migrate:down
+
+CREATE OR REPLACE VIEW music.vw_track_id_finder AS
+SELECT track_isrc
+FROM (
+    SELECT DISTINCT all_tracks.track_isrc,
+        all_tracks.id_synced_at_utc
+    FROM music.all_tracks
+) subquery
+ORDER BY id_synced_at_utc;
