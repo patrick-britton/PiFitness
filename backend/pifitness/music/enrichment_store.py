@@ -12,28 +12,81 @@ from pifitness.core.db import get_conn, sql_to_dict
 def get_enrichment_queue(limit: int = 100, batch_limit: int = 500) -> dict:
     """Return basic_tracks, basic_artists, and popularity_tracks needing enrichment or >= 7 day refresh."""
     basic_tracks_sql = """
+        WITH candidates AS (
+            SELECT
+                t.track_id,
+                t.track_isrc AS isrc,
+                COALESCE(t.track_name_clean, t.track_name) AS title,
+                t.artist_id,
+                COALESCE(a.artist_name, t.artist_display_name) AS artist_name,
+                tx.musicbrainz_recording_id,
+                tx.musicbrainz_release_id,
+                tx.listenbrainz_recording_mbid,
+                tx.deezer_track_id,
+                tx.theaudiodb_track_id,
+                tx.discogs_release_id,
+                MAX(lh.played_at_utc) AS last_played_at,
+                ROW_NUMBER() OVER (
+                    PARTITION BY COALESCE(t.track_isrc, t.track_id)
+                    ORDER BY
+                        (tx.musicbrainz_recording_id IS NOT NULL) DESC,
+                        (t.artist_id IS NOT NULL AND t.artist_id <> '0LyfQWJT6nXafLPZqxe9Of') DESC,
+                        t.popularity DESC NULLS LAST,
+                        t.track_id
+                ) AS isrc_rank
+            FROM music.playlist_config pc
+            JOIN music.playlist_isrcs pi ON pi.playlist_id = pc.playlist_id
+            JOIN music.all_tracks t ON t.track_isrc = pi.isrc
+            LEFT JOIN music.all_artists a ON a.artist_id = t.artist_id
+            LEFT JOIN enrich.track_xref tx ON tx.track_id = t.track_id
+            LEFT JOIN music.listening_history lh ON lh.isrc = t.track_isrc
+            WHERE pc.make_recs = TRUE
+              AND (
+                  tx.track_id IS NULL
+                  OR tx.enriched_at IS NULL
+                  OR (
+                      tx.musicbrainz_recording_id IS NULL
+                      AND tx.enriched_at < NOW() - INTERVAL '30 days'
+                  )
+              )
+            GROUP BY
+                t.track_id,
+                t.track_isrc,
+                t.track_name_clean,
+                t.track_name,
+                t.artist_id,
+                a.artist_name,
+                t.artist_display_name,
+                t.popularity,
+                tx.musicbrainz_recording_id,
+                tx.musicbrainz_release_id,
+                tx.listenbrainz_recording_mbid,
+                tx.deezer_track_id,
+                tx.theaudiodb_track_id,
+                tx.discogs_release_id
+        )
         SELECT
-            t.track_id,
-            MAX(t.track_isrc) AS isrc,
-            MAX(COALESCE(t.track_name_clean, t.track_name)) AS title,
-            MAX(t.artist_id) AS artist_id,
-            MAX(COALESCE(a.artist_name, t.artist_display_name)) AS artist_name,
-            MAX(tx.musicbrainz_recording_id) AS musicbrainz_recording_id,
-            MAX(tx.musicbrainz_release_id) AS musicbrainz_release_id,
-            MAX(tx.listenbrainz_recording_mbid) AS listenbrainz_recording_mbid,
-            MAX(tx.deezer_track_id) AS deezer_track_id,
-            MAX(tx.theaudiodb_track_id) AS theaudiodb_track_id,
-            MAX(tx.discogs_release_id) AS discogs_release_id
-        FROM music.playlist_config pc
-        JOIN music.playlist_isrcs pi ON pi.playlist_id = pc.playlist_id
-        JOIN music.all_tracks t ON t.track_isrc = pi.isrc
-        LEFT JOIN music.all_artists a ON a.artist_id = t.artist_id
-        LEFT JOIN enrich.track_xref tx ON tx.track_id = t.track_id
-        LEFT JOIN music.listening_history lh ON lh.isrc = t.track_isrc
-        WHERE pc.make_recs = TRUE
-          AND (tx.track_id IS NULL OR tx.enriched_at IS NULL)
-        GROUP BY t.track_id
-        ORDER BY MAX(lh.played_at_utc) DESC NULLS LAST, t.track_id
+            track_id,
+            isrc,
+            title,
+            artist_id,
+            artist_name,
+            musicbrainz_recording_id,
+            musicbrainz_release_id,
+            listenbrainz_recording_mbid,
+            deezer_track_id,
+            theaudiodb_track_id,
+            discogs_release_id
+        FROM candidates
+        WHERE isrc_rank = 1
+          AND NOT EXISTS (
+              SELECT 1
+              FROM music.all_tracks t2
+              JOIN enrich.track_xref tx2 ON tx2.track_id = t2.track_id
+              WHERE t2.track_isrc = candidates.isrc
+                AND tx2.musicbrainz_recording_id IS NOT NULL
+          )
+        ORDER BY last_played_at DESC NULLS LAST, track_id
         LIMIT %s
     """
     basic_tracks = [dict(r) for r in (sql_to_dict(basic_tracks_sql, (limit,)) or [])]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from pifitness.core.db import get_conn, sql_to_dict
@@ -65,24 +66,45 @@ def _get_child_playlist_track_count(child_playlist_id: str, sp: Any) -> int:
 
 
 def _score_candidate(candidate: dict[str, Any], playlist_avg_elo: float) -> dict[str, Any]:
-    """Compute elo_track_linear and elo_track_predicted from external and ELO features."""
-    if candidate.get("artist_elo") is not None:
-        base_elo = float(candidate["artist_elo"])
-    elif candidate.get("seed_elo") is not None:
-        base_elo = float(candidate["seed_elo"])
-    else:
-        base_elo = playlist_avg_elo
+    """Compute elo_track_linear and elo_track_predicted from seed ELO, consensus, and artist ELO."""
+    base_elo = (
+        float(candidate["seed_elo"])
+        if candidate.get("seed_elo") is not None
+        else playlist_avg_elo
+    )
     sim = min(max(float(candidate.get("neighbor_similarity") or 0.0), 0.0), 1.0)
+    seed_hits = max(int(candidate.get("seed_hit_count") or 1), 1)
     tag_overlap = min(max(float(candidate.get("tag_overlap") or 0.0), 0.0), 1.0)
     pop_norm = min(max(float(candidate.get("popularity") or 0.0), 0.0), 100.0) / 100.0
 
-    sim_adjustment = (sim - 0.5) * 200.0
-    tag_adjustment = (tag_overlap - 0.2) * 150.0
-    pop_adjustment = (pop_norm - 0.5) * 100.0
+    sim_adjustment = (sim - 0.5) * 150.0
+    multi_seed_adjustment = min(math.log1p(seed_hits - 1) * 60.0, 120.0)
+    tag_adjustment = (tag_overlap - 0.2) * 80.0
+    pop_adjustment = (pop_norm - 0.5) * 60.0
 
-    elo_linear = round(base_elo + sim_adjustment + tag_adjustment + pop_adjustment, 2)
+    artist_elo_val = candidate.get("artist_elo")
+    artist_adjustment = 0.0
+    if artist_elo_val is not None:
+        artist_adjustment = max(
+            min((float(artist_elo_val) - playlist_avg_elo) * 0.5, 150.0),
+            -250.0,
+        )
+
+    elo_linear = round(
+        base_elo
+        + sim_adjustment
+        + multi_seed_adjustment
+        + tag_adjustment
+        + pop_adjustment
+        + artist_adjustment,
+        2,
+    )
     scored = dict(candidate)
-    scored["artist_elo_effective"] = round(base_elo, 2)
+    scored["artist_elo_effective"] = (
+        round(float(artist_elo_val), 2)
+        if artist_elo_val is not None
+        else round(base_elo, 2)
+    )
     scored["elo_track_linear"] = elo_linear
     scored["elo_track_predicted"] = elo_linear
     return scored

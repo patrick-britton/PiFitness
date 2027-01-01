@@ -13,6 +13,10 @@ logger = logging.getLogger(__name__)
 
 _MAX_SPOTIFY_RESOLUTIONS = 50
 _MAX_SIMILAR_ARTIST_LOOKUPS = 20
+_MAX_LOCAL_TRACKS_PER_SIMILAR_ARTIST = 10
+_VARIOUS_ARTISTS_ID = "0LyfQWJT6nXafLPZqxe9Of"
+_DEFAULT_REJECTION_ELO = 1300.0
+_REJECTION_ELO_PENALTY = 200.0
 
 
 def _unwrap_spotify_client(sp: Any) -> Any:
@@ -136,31 +140,101 @@ def _get_playlist_tags(track_ids: list[str], artist_ids: list[str]) -> set[str]:
     return tags
 
 
-def _get_artist_elo_map(playlist_id: str) -> dict[str, float]:
-    """Return average ELO rating per artist_id, preferring playlist-local ratings."""
+def _get_artist_elo_map(
+    playlist_id: str, playlist_avg_elo: float | None = None
+) -> dict[str, float]:
+    """Return average ELO per artist_id including rejected recs/exclusions, preferring playlist-local."""
+    rejection_elo = (
+        playlist_avg_elo - _REJECTION_ELO_PENALTY
+        if playlist_avg_elo is not None
+        else _DEFAULT_REJECTION_ELO
+    )
+
     local_rows = sql_to_dict(
         """
-        SELECT t.artist_id, AVG(r.elo_rating) AS avg_elo
-        FROM music.ratings r
-        JOIN music.all_tracks t ON t.track_isrc = r.isrc
-        WHERE r.playlist_id = %s
-          AND t.artist_id IS NOT NULL
-          AND r.elo_rating IS NOT NULL
-        GROUP BY t.artist_id
+        WITH obs AS (
+            SELECT t.artist_id, r.elo_rating::float AS rating
+            FROM music.ratings r
+            JOIN music.all_tracks t ON t.track_isrc = r.isrc
+            WHERE r.playlist_id = %s
+              AND t.artist_id IS NOT NULL
+              AND t.artist_id <> %s
+              AND r.elo_rating IS NOT NULL
+
+            UNION ALL
+
+            SELECT t.artist_id, %s::float AS rating
+            FROM (
+                SELECT DISTINCT playlist_id, isrc
+                FROM (
+                    SELECT playlist_id, isrc
+                    FROM music.track_recommendation_decisions
+                    WHERE playlist_id = %s
+                      AND was_promoted = FALSE
+                      AND isrc IS NOT NULL
+                    UNION
+                    SELECT playlist_id, isrc
+                    FROM music.playlist_recommendation_exclusions
+                    WHERE playlist_id = %s
+                      AND isrc IS NOT NULL
+                ) rej
+            ) x
+            JOIN music.vw_best_track_id b ON b.isrc = x.isrc
+            JOIN music.all_tracks t ON t.track_id = b.best_track_id
+            WHERE t.artist_id IS NOT NULL
+              AND t.artist_id <> %s
+        )
+        SELECT artist_id, AVG(rating) AS avg_elo
+        FROM obs
+        GROUP BY artist_id
         """,
-        params=(playlist_id,),
+        params=(
+            playlist_id,
+            _VARIOUS_ARTISTS_ID,
+            rejection_elo,
+            playlist_id,
+            playlist_id,
+            _VARIOUS_ARTISTS_ID,
+        ),
     ) or []
     elo_map = {r["artist_id"]: float(r["avg_elo"]) for r in local_rows}
 
     global_rows = sql_to_dict(
         """
-        SELECT t.artist_id, AVG(r.elo_rating) AS avg_elo
-        FROM music.ratings r
-        JOIN music.all_tracks t ON t.track_isrc = r.isrc
-        WHERE t.artist_id IS NOT NULL
-          AND r.elo_rating IS NOT NULL
-        GROUP BY t.artist_id
-        """
+        WITH obs AS (
+            SELECT t.artist_id, r.elo_rating::float AS rating
+            FROM music.ratings r
+            JOIN music.all_tracks t ON t.track_isrc = r.isrc
+            WHERE t.artist_id IS NOT NULL
+              AND t.artist_id <> %s
+              AND r.elo_rating IS NOT NULL
+
+            UNION ALL
+
+            SELECT t.artist_id, %s::float AS rating
+            FROM (
+                SELECT DISTINCT playlist_id, isrc
+                FROM (
+                    SELECT playlist_id, isrc
+                    FROM music.track_recommendation_decisions
+                    WHERE was_promoted = FALSE
+                      AND isrc IS NOT NULL
+                    UNION
+                    SELECT playlist_id, isrc
+                    FROM music.playlist_recommendation_exclusions
+                    WHERE isrc IS NOT NULL
+                ) rej
+            ) x
+            JOIN music.vw_best_track_id b ON b.isrc = x.isrc
+            JOIN music.all_tracks t ON t.track_id = b.best_track_id
+            WHERE t.artist_id IS NOT NULL
+              AND t.artist_id <> %s
+        )
+        SELECT artist_id, AVG(rating) AS avg_elo
+        FROM obs
+        GROUP BY artist_id
+        """,
+        params=(_VARIOUS_ARTISTS_ID, rejection_elo, _VARIOUS_ARTISTS_ID),
     ) or []
     for row in global_rows:
         elo_map.setdefault(row["artist_id"], float(row["avg_elo"]))
@@ -361,11 +435,26 @@ def _fetch_similar_artist_candidates(
                 artist_display_name,
                 album_id,
                 popularity
-            FROM music.all_tracks
-            WHERE artist_id = ANY(%s)
-              AND track_isrc IS NOT NULL
+            FROM (
+                SELECT
+                    track_id,
+                    track_isrc,
+                    track_name,
+                    artist_id,
+                    artist_display_name,
+                    album_id,
+                    popularity,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY artist_id
+                        ORDER BY popularity DESC NULLS LAST, track_id
+                    ) AS rn
+                FROM music.all_tracks
+                WHERE artist_id = ANY(%s)
+                  AND track_isrc IS NOT NULL
+            ) ranked
+            WHERE rn <= %s
             """,
-            params=(matched_artist_ids,),
+            params=(matched_artist_ids, _MAX_LOCAL_TRACKS_PER_SIMILAR_ARTIST),
         ) or []
         for row in local_tracks:
             aid = row.get("artist_id")
@@ -600,7 +689,20 @@ def collect_candidates_for_playlist(
     if excluded_isrcs is None:
         excluded_isrcs = _get_excluded_isrcs(playlist_id)
     playlist_tags = _get_playlist_tags(seed_track_ids, seed_artist_ids)
-    artist_elo_map = _get_artist_elo_map(playlist_id)
+    avg_rows = sql_to_dict(
+        """
+        SELECT AVG(elo_rating) AS avg_elo
+        FROM music.ratings
+        WHERE playlist_id = %s AND elo_rating IS NOT NULL
+        """,
+        params=(playlist_id,),
+    ) or []
+    playlist_avg_elo = (
+        float(avg_rows[0]["avg_elo"])
+        if avg_rows and avg_rows[0].get("avg_elo") is not None
+        else 1500.0
+    )
+    artist_elo_map = _get_artist_elo_map(playlist_id, playlist_avg_elo=playlist_avg_elo)
     track_elo_map = _get_track_elo_map(playlist_id)
     seed_track_artist_map = _get_seed_track_artist_map(seed_track_ids)
 
@@ -644,6 +746,10 @@ def collect_candidates_for_playlist(
 
     for cand in deduped.values():
         seed_refs = cand.pop("seed_refs", {})
+        cand["seed_hit_count"] = len(seed_refs)
+        cand["track_seed_hit_count"] = sum(
+            1 for kind, _ in seed_refs if kind == "track"
+        )
         weighted_sum = 0.0
         weight_total = 0.0
         for (kind, sid), weight in seed_refs.items():
