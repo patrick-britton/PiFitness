@@ -10,8 +10,13 @@ import {
   ProcessCompleteEvent,
 } from './types/activity-processing';
 import type {
+  BodyDimensionsRequest,
   CalorieDeficitResponse,
   HealthChecksResponse,
+  PhotoUploadResponse,
+  TrainingCycleRequest,
+  WeightSummaryResponse,
+  WeightTargetRequest,
 } from './types/home-contract';
 import {
   ActivityReport,
@@ -397,6 +402,52 @@ export const API = {
     },
     getWeightTargets: () => fetchAPI<any[]>("/api/health/weight-targets"),
     getCalorieDeficit: () => fetchAPI<CalorieDeficitResponse>("/api/health/calorie-deficit"),
+    getWeightSummary: () => fetchAPI<WeightSummaryResponse>("/api/health/weight-summary"),
+    uploadPhoto: async (photoType: "front" | "side", file: File): Promise<PhotoUploadResponse> => {
+      const formData = new FormData();
+      formData.append("photo_type", photoType);
+      formData.append("file", file);
+      const url = `${API_BASE}/api/health/photos`;
+      const response = await fetch(url, {
+        method: "POST",
+        body: formData,
+      });
+      if (!response.ok) {
+        let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+        const rawText = await response.text().catch(() => "");
+        if (rawText) {
+          try {
+            const errorData = JSON.parse(rawText);
+            if (errorData.detail) {
+              errorMessage = typeof errorData.detail === "string"
+                ? errorData.detail
+                : JSON.stringify(errorData.detail);
+            } else {
+              errorMessage = `${errorMessage} — ${rawText}`;
+            }
+          } catch {
+            errorMessage = `${errorMessage} — ${rawText}`;
+          }
+        }
+        throw new Error(errorMessage);
+      }
+      return response.json();
+    },
+    addDimensions: (req: BodyDimensionsRequest) =>
+      fetchAPI<{ status: string }>("/api/health/dimensions", {
+        method: "POST",
+        body: JSON.stringify(req),
+      }),
+    addWeightTarget: (req: WeightTargetRequest) =>
+      fetchAPI<{ status: string }>("/api/health/weight-targets", {
+        method: "POST",
+        body: JSON.stringify(req),
+      }),
+    addTrainingCycle: (req: TrainingCycleRequest) =>
+      fetchAPI<{ status: string }>("/api/health/training-cycles", {
+        method: "POST",
+        body: JSON.stringify(req),
+      }),
   },
 
     /**

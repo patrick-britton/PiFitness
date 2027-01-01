@@ -7,7 +7,7 @@ These models now exactly match the database schema based on validation.
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, ConfigDict
 
 class HeartRate(BaseModel):
@@ -116,3 +116,64 @@ class RespirationData(BaseModel):
     measurement_method: Optional[str] = Field(None, description="How respiration was measured")
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class BodyDimensionsRequest(BaseModel):
+    """Body dimension measurements in centimeters."""
+    butt_cm: float = Field(..., gt=0, description="Butt circumference in centimeters")
+    waist_cm: float = Field(..., gt=0, description="Waist circumference in centimeters")
+    stomach_cm: float = Field(..., gt=0, description="Belly/stomach circumference in centimeters")
+    chest_cm: float = Field(..., gt=0, description="Chest circumference in centimeters")
+
+
+class WeightTargetRequest(BaseModel):
+    """Weight target submission payload."""
+    weight_lb: float = Field(..., gt=0, description="Target weight in pounds")
+    target_date: Optional[str] = Field(None, description="Optional goal attainment date (YYYY-MM-DD)")
+
+
+class TrainingCycleRequest(BaseModel):
+    """Training cycle submission payload."""
+    cycle_start_date: str = Field(..., description="Cycle start date (YYYY-MM-DD)")
+    cycle_name: Optional[str] = Field(None, description="Optional cycle name; defaults to 'Cycle YYYY-MM-DD'")
+
+
+class PhotoUploadResponse(BaseModel):
+    """Response returned after saving a body progress photo and metadata."""
+    photo_type: str = Field(..., description="Photo orientation ('front' or 'side')")
+    file_name: str = Field(..., description="Saved photo file name")
+    captured_at_utc: str = Field(..., description="Capture timestamp in UTC ISO-8601 format")
+    metadata_json: Dict[str, Any] = Field(default_factory=dict, description="Scraped image/EXIF metadata without GPS or raw binary blobs")
+
+
+class WeightSummaryPoint(BaseModel):
+    """Single timestamped weight point in pounds."""
+    ts_utc: str
+    weight_lb: float
+
+
+class WeightTargetPeriod(BaseModel):
+    """Step-function target period starting at start_ts_utc."""
+    start_ts_utc: str
+    end_ts_utc: Optional[str] = None
+    weight_lb: float
+    target_date: Optional[str] = None
+
+
+class WeightYAxisBounds(BaseModel):
+    """Suggested y-axis bounds for weight charts."""
+    min_lb: float
+    max_lb: float
+
+
+class WeightSummaryResponse(BaseModel):
+    """Weight tile and modal summary payload."""
+    latest_weight_lb: Optional[float] = None
+    latest_ts_utc: Optional[str] = None
+    delta_7d_lb: Optional[float] = None
+    streak_days: int = 0
+    sparkline_7d: List[WeightSummaryPoint] = Field(default_factory=list)
+    history_30d: List[WeightSummaryPoint] = Field(default_factory=list)
+    target_periods: List[WeightTargetPeriod] = Field(default_factory=list)
+    projection: List[WeightSummaryPoint] = Field(default_factory=list)
+    y_axis_bounds: Optional[WeightYAxisBounds] = None

@@ -235,10 +235,8 @@ export const MODULE_SUB_PAGES: Record<NavigationModule, SubNavigationConfig[]> =
     { id: 'beach', label: 'Beach', shortLabel: 'Beach', iconName: 'SportsVolleyball', path: '/beach' },
   ],
   health: [
-    { id: 'charting', label: 'Charting', shortLabel: 'Charts', iconName: 'BarChart', path: '/charting' },
-    { id: 'photo-intake', label: 'Photo Intake', shortLabel: 'Photos', iconName: 'CameraAlt', path: '/photo-intake' },
-    { id: 'dimension-intake', label: 'Dimension Intake', shortLabel: 'Measure', iconName: 'Straighten', path: '/dimension-intake' },
-    { id: 'weight-targets', label: 'Weight Targets', shortLabel: 'Weight', iconName: 'TrackChanges', path: '/weight-targets' },
+    { id: 'intake', label: 'Intake', shortLabel: 'Intake', iconName: 'CameraAlt', path: '/intake' },
+    { id: 'targets-cycles', label: 'Targets & Cycles', shortLabel: 'Targets', iconName: 'TrackChanges', path: '/targets-cycles' },
   ],
   food: [
     { id: 'logging', label: 'Diary', shortLabel: 'Diary', iconName: 'EditNote', path: '/logging' },

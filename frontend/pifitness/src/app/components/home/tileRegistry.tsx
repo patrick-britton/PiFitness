@@ -11,6 +11,7 @@ import type { HomeTileDefinition } from '@/lib/types/home-contract';
 import FailingTasksTile from './FailingTasksTile';
 import DbHealthTile from './DbHealthTile';
 import CalorieDeficitTile from './CalorieDeficitTile';
+import WeightTile from './WeightTile';
 import QuickLogTile from './QuickLogTile';
 
 export const HOME_TILES: HomeTileDefinition[] = [
@@ -31,6 +32,12 @@ export const HOME_TILES: HomeTileDefinition[] = [
     order: 30,
     span: 'full',
     Component: CalorieDeficitTile,
+  },
+  {
+    id: 'weight',
+    order: 35,
+    span: 'full',
+    Component: WeightTile,
   },
   {
     id: 'quick-log',
