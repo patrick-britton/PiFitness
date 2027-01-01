@@ -216,6 +216,13 @@ def musicbrainz_track(track: dict, ids: dict) -> dict:
         status, payload = request_json("musicbrainz", "GET", url)
         result["raw_status"] = status
         recordings = (payload or {}).get("recordings") if isinstance(payload, dict) else None
+        if status != 200 or not recordings:
+            logger.debug(
+                "MusicBrainz ISRC lookup missed for %s (status=%s, count=%s)",
+                isrc,
+                status,
+                len(recordings) if isinstance(recordings, list) else 0,
+            )
         if status == 200 and recordings:
             candidate = recordings[0]
             candidate_id = candidate.get("id")
@@ -467,13 +474,21 @@ def listenbrainz_similar_tracks(recording_mbid: str, limit: int = 25) -> list[di
     """Fetch similar recordings for a MusicBrainz recording ID from ListenBrainz Labs."""
     if not recording_mbid:
         return []
-    algo = "session_based_days_7500_session_300_contribution_5_threshold_15_limit_50_skip_30"
-    url = (
-        f"{LISTENBRAINZ_LABS_URL}/similar-recordings/json"
-        f"?recording_mbids={quote(recording_mbid)}&algorithm={quote(algo)}"
+    algos = (
+        "session_based_days_7500_session_300_contribution_5_threshold_15_limit_50_skip_30",
+        "session_based_days_7500_session_300_contribution_5_threshold_10_limit_50_skip_30",
     )
-    status, payload = request_json("listenbrainz", "GET", url)
-    if status != 200 or not isinstance(payload, list):
+    payload: Any = None
+    for algo in algos:
+        url = (
+            f"{LISTENBRAINZ_LABS_URL}/similar-recordings/json"
+            f"?recording_mbids={quote(recording_mbid)}&algorithm={quote(algo)}"
+        )
+        status, resp = request_json("listenbrainz", "GET", url)
+        if status == 200 and isinstance(resp, list) and resp:
+            payload = resp
+            break
+    if not isinstance(payload, list):
         return []
     similar: list[dict[str, Any]] = []
     for item in payload[:limit]:

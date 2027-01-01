@@ -53,6 +53,8 @@ from common import (HelperError, Parser, PgTarget, evidence, expected_app_env, i
 from step_db_prepare import STATE_KEY, TestDatabase, elapsed, reason_from
 
 MIGRATION_FILE_RE = re.compile(r"^(\d+).*\.sql$")      # dbmate's own rule: version = leading digits
+MIGRATE_UP_RE = re.compile(r"^\s*--\s*migrate:up\b", re.IGNORECASE | re.MULTILINE)
+MIGRATE_DOWN_RE = re.compile(r"^\s*--\s*migrate:down\b", re.IGNORECASE | re.MULTILINE)
 APPLYING_RE = re.compile(r"Applying:\s*(\S+)")
 LONG_TIMEOUT = 300
 HEARTBEAT = 30
@@ -83,6 +85,40 @@ def migration_files(directory):
         seen[version] = name
         found.append((version, name))
     return sorted(found)
+
+
+def validate_migration_files(directory, files):
+    """Validate migration SQL structure before arming dirty state or calling dbmate up."""
+    errors = []
+    for _version, name in files:
+        path = os.path.join(directory, name)
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        up_matches = list(MIGRATE_UP_RE.finditer(text))
+        down_matches = list(MIGRATE_DOWN_RE.finditer(text))
+        if not up_matches:
+            errors.append("%s: missing '-- migrate:up' directive" % name)
+            continue
+        if len(up_matches) > 1:
+            errors.append("%s: multiple '-- migrate:up' directives (%d)" % (name, len(up_matches)))
+        if len(down_matches) > 1:
+            errors.append("%s: multiple '-- migrate:down' directives (%d)" % (name, len(down_matches)))
+        up_start = up_matches[0].end()
+        if down_matches:
+            if down_matches[0].start() < up_matches[0].start():
+                errors.append("%s: '-- migrate:down' appears before '-- migrate:up'" % name)
+                continue
+            up_body = text[up_start:down_matches[0].start()]
+        else:
+            warn("%s: missing '-- migrate:down' directive" % name)
+            up_body = text[up_start:]
+        non_comment = [ln for ln in up_body.splitlines()
+                       if ln.strip() and not ln.lstrip().startswith("--")]
+        if not non_comment:
+            errors.append("%s: '-- migrate:up' block contains no SQL statements" % name)
+    if errors:
+        raise HelperError("invalid dbmate migration file(s): %s" % "; ".join(errors[:5]),
+                          directory)
 
 
 def database_url(target):
@@ -156,6 +192,8 @@ class Migrate:
         if not self.files:
             raise HelperError("no <digits>_*.sql migration files in %s" % self.directory,
                               self.directory)
+        validate_migration_files(self.directory, self.files)
+        evidence("migration_structure", "valid (%d file(s))" % len(self.files))
 
         if self.db is not None:
             run_state = c.state.get(STATE_KEY, "")

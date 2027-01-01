@@ -48,7 +48,6 @@ if str(WORKFLOW_DIR) not in sys.path:
 import request_form
 import uat_launcher
 
-HTML_PATH = WORKFLOW_DIR / "dev_hub.html"
 GATE_STATE_FILE = REPO_ROOT / ".features" / "devhub_gate.json"
 DESCRIPTIONS_DIR = REPO_ROOT / ".features" / "descriptions"
 DESIGNS_ACTIVE_DIR = REPO_ROOT / ".features" / "designs_active"
@@ -168,6 +167,82 @@ def cancel_active_action() -> dict:
         "action": action_name,
         "killed_pid": killed_pid,
     }
+
+
+def validate_dbmate_migrations(log) -> tuple[bool, list[str]]:
+    """Validate deploy/migrations/*.sql against dbmate structural rules."""
+    import re
+
+    migrations_dir = REPO_ROOT / "deploy" / "migrations"
+    if not migrations_dir.is_dir():
+        err = f"Migrations directory not found: {migrations_dir}"
+        log(err, "error")
+        return False, [err]
+
+    mig_re = re.compile(r"^(\d+).*\.sql$")
+    up_re = re.compile(r"^\s*--\s*migrate:up\b", flags=re.IGNORECASE | re.MULTILINE)
+    down_re = re.compile(r"^\s*--\s*migrate:down\b", flags=re.IGNORECASE | re.MULTILINE)
+    seen_versions: dict[str, str] = {}
+    errors: list[str] = []
+    warnings: list[str] = []
+    checked = 0
+
+    for entry in sorted(migrations_dir.iterdir()):
+        if not entry.is_file() or not entry.name.endswith(".sql"):
+            continue
+        match = mig_re.match(entry.name)
+        if not match:
+            errors.append(f"{entry.name}: filename must start with numeric version digits")
+            continue
+        checked += 1
+        version = match.group(1)
+        if version in seen_versions:
+            errors.append(f"{entry.name}: duplicate version '{version}' (also in {seen_versions[version]})")
+        else:
+            seen_versions[version] = entry.name
+
+        text = entry.read_text(encoding="utf-8", errors="replace")
+        up_matches = list(up_re.finditer(text))
+        down_matches = list(down_re.finditer(text))
+
+        if len(up_matches) == 0:
+            errors.append(f"{entry.name}: missing '-- migrate:up' directive")
+            continue
+        if len(up_matches) > 1:
+            errors.append(f"{entry.name}: multiple '-- migrate:up' directives ({len(up_matches)})")
+        if len(down_matches) > 1:
+            errors.append(f"{entry.name}: multiple '-- migrate:down' directives ({len(down_matches)})")
+
+        up_start = up_matches[0].end()
+        if down_matches:
+            down_start = down_matches[0].start()
+            if down_start < up_matches[0].start():
+                errors.append(f"{entry.name}: '-- migrate:down' appears before '-- migrate:up'")
+                continue
+            up_body = text[up_start:down_start]
+        else:
+            warnings.append(f"{entry.name}: missing '-- migrate:down' directive")
+            up_body = text[up_start:]
+
+        # Strip SQL line comments before checking for non-empty SQL body.
+        non_comment_lines = [
+            ln for ln in up_body.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("--")
+        ]
+        if not non_comment_lines:
+            errors.append(f"{entry.name}: '-- migrate:up' block contains no SQL statements")
+
+    for w in warnings:
+        log(f"  WARN: {w}", "warn")
+    for e in errors:
+        log(f"  FAIL: {e}", "error")
+
+    if errors:
+        log(f"dbmate check FAILED: {len(errors)} error(s) across {checked} migration file(s).", "error")
+        return False, errors
+
+    log(f"dbmate check PASSED: {checked} migration file(s) validated ({len(warnings)} warning(s)).", "ok")
+    return True, []
 
 
 def apply_local_dev_migrations(log) -> tuple[bool, str]:
@@ -663,12 +738,11 @@ class DevHubHandler(BaseHTTPRequestHandler):
 
         clean_path = self.path.split("?")[0].rstrip("/") or "/"
 
-        # 1. DevHub Dashboard
+        # 1. Legacy root redirects to Request Form (desktop GUI is the primary UI)
         if clean_path in ("/", "/index.html"):
-            if not HTML_PATH.is_file():
-                self._send(404, b"dev_hub.html not found.", "text/plain")
-                return
-            self._send(200, HTML_PATH.read_bytes(), "text/html; charset=utf-8")
+            self.send_response(302)
+            self.send_header("Location", "/request")
+            self.end_headers()
             return
 
         # 2. Integrated Request Form
@@ -1011,6 +1085,72 @@ class DevHubHandler(BaseHTTPRequestHandler):
                 finish(be_ok and fe_ok, "Local Environment Launched (Click 'App (:3000)' tab to view)")
                 return
 
+            # 4b. Pre Deployment Checks
+            if action == "pre_deploy_checks":
+                log("=== Pre Deployment Checks ===", "heading")
+                results: list[tuple[str, bool, str]] = []
+
+                log("\n[1/3] Checking dbmate migration structure (deploy/migrations/*.sql) ...", "heading")
+                dbmate_ok, dbmate_errs = validate_dbmate_migrations(log)
+                results.append(("dbmate migrations", dbmate_ok, f"{len(dbmate_errs)} error(s)" if not dbmate_ok else "all valid"))
+
+                def _run_check_cmd(label: str, cmd: list[str], cwd: Path) -> bool:
+                    log(f"\n> {' '.join(cmd)}")
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=str(cwd),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        bufsize=1,
+                        **_silent_subprocess_kwargs(),
+                    )
+                    set_active_proc(proc)
+                    try:
+                        if proc.stdout:
+                            for line in proc.stdout:
+                                cleaned = line.rstrip("\r\n")
+                                if cleaned:
+                                    log(cleaned)
+                        proc.wait()
+                        ok = proc.returncode == 0
+                        log(f"{label}: {'PASS' if ok else f'FAIL (exit {proc.returncode})'}", "ok" if ok else "error")
+                        return ok
+                    finally:
+                        set_active_proc(None)
+
+                log("\n[2/3] Running backend regression tests (pytest -m 'not live') ...", "heading")
+                pytest_ok = _run_check_cmd(
+                    "Backend pytest",
+                    [str(PYTHON), "-m", "pytest", "-m", "not live", "-q"],
+                    REPO_ROOT,
+                )
+                results.append(("Backend pytest", pytest_ok, "exit 0" if pytest_ok else "failed"))
+
+                log("\n[3/3] Running frontend type check (tsc --noEmit) ...", "heading")
+                tsc_bin = REPO_ROOT / "frontend" / "pifitness" / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
+                if tsc_bin.is_file():
+                    tsc_ok = _run_check_cmd(
+                        "Frontend type check",
+                        [str(tsc_bin), "--noEmit", "-p", str(REPO_ROOT / "frontend" / "pifitness" / "tsconfig.json")],
+                        REPO_ROOT,
+                    )
+                    results.append(("Frontend tsc", tsc_ok, "exit 0" if tsc_ok else "failed"))
+                else:
+                    log(f"tsc binary not found at {tsc_bin}", "warn")
+                    results.append(("Frontend tsc", False, "tsc not found"))
+
+                log("\n=== Pre Deployment Summary ===", "heading")
+                all_ok = True
+                for name, ok, detail in results:
+                    log(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}", "ok" if ok else "error")
+                    if not ok:
+                        all_ok = False
+                finish(all_ok, "All Pre Deployment checks passed" if all_ok else "Pre Deployment checks failed — see logs above")
+                return
+
             # 5. Migrate to Test
             if action in ("migrate_to_test", "launch_bootstrapper_dev", "launch_bootstrapper"):
                 log("Running PiFitness Migration to Test (Pi test environment)...", "heading")
@@ -1196,9 +1336,6 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8760, help="Port to listen on (default: 8760).")
     parser.add_argument("--no-browser", action="store_true", help="Do not open a browser window.")
     args = parser.parse_args()
-
-    if not HTML_PATH.is_file():
-        raise SystemExit(f"Missing {HTML_PATH.name} next to this script.")
 
     port = args.port
     server = None
